@@ -86,7 +86,9 @@ npm install
 npm run dev
 ```
 
-Frontend will run on `http://localhost:3000`
+Frontend will run on `http://localhost:3000`. Point it at a different backend with `VITE_API_URL=http://host:port npm run dev`.
+
+Run the frontend tests with `npm test`.
 
 ## API Endpoints
 
@@ -121,8 +123,14 @@ stock-forcasting-with-react-fastapi/
 │   └── inventory.db         # SQLite database (generated)
 ├── frontend/
 │   ├── src/
-│   │   ├── app.jsx         # Main React component
+│   │   ├── app.jsx         # Routes
 │   │   ├── main.jsx        # React entry point
+│   │   ├── pages/          # One component per route
+│   │   ├── components/     # Page pieces and shared ui/ building blocks
+│   │   ├── lib/            # Pure, tested chart and formatting functions
+│   │   ├── hooks/          # useForm
+│   │   ├── services/       # API client
+│   │   ├── constants.js    # API URL, colors, labels
 │   │   └── index.css       # Global styles
 │   ├── package.json        # Node dependencies
 │   └── vite.config.js      # Vite configuration

@@ -1,21 +1,36 @@
 import toast from 'react-hot-toast';
+import { API_URL } from '../constants';
 
-const API_URL = 'http://localhost:8000';
+async function readError(response, fallback) {
+  const error = await response.json();
+  return new Error(error.detail || fallback);
+}
 
+/** Fetch JSON from the API. Errors are shown as a toast and re-thrown. */
 export const apiCall = async (endpoint, options = {}) => {
-    try {
-        const response = await fetch(`${API_URL}${endpoint}`, options);
+  try {
+    const response = await fetch(`${API_URL}${endpoint}`, options);
+    if (!response.ok) throw await readError(response, 'API Error');
+    return await response.json();
+  } catch (error) {
+    toast.error(error.message);
+    throw error;
+  }
+};
 
-        if (!response.ok) {
-            const error = await response.json();
-            const errorMessage = error.detail || 'API Error';
-            throw new Error(errorMessage);
-        }
+/** Send a JSON body (POST/PUT) through apiCall. */
+export const sendJson = (endpoint, method, body) =>
+  apiCall(endpoint, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
 
-        return await response.json();
-    } catch (error) {
-        // Toast the error so the user sees it immediately
-        toast.error(error.message);
-        throw error;
-    }
+/** Upload a file as multipart form data. Throws on failure without showing a toast. */
+export const uploadFile = async (endpoint, file) => {
+  const formData = new FormData();
+  formData.append('file', file);
+  const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
+  if (!response.ok) throw await readError(response, 'Upload failed');
+  return response.json();
 };

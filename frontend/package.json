@@ -5,7 +5,8 @@
     "scripts": {
         "dev": "node ./node_modules/vite/bin/vite.js",
         "build": "node ./node_modules/vite/bin/vite.js build",
-        "preview": "node ./node_modules/vite/bin/vite.js preview"
+        "preview": "node ./node_modules/vite/bin/vite.js preview",
+        "test": "TZ=Asia/Bangkok vitest run"
     },
     "dependencies": {
         "lucide-react": "^0.263.1",
@@ -22,6 +23,7 @@
         "autoprefixer": "^10.4.16",
         "postcss": "^8.4.32",
         "tailwindcss": "^3.4.0",
-        "vite": "^5.0.8"
+        "vite": "^5.0.8",
+        "vitest": "^2.1.9"
     }
 }

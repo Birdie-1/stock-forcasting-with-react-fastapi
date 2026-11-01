@@ -19,9 +19,12 @@ cd backend && source venv/bin/activate && python -m scripts.generate_mock_data
 
 # Backend tests (first time: pip install -r requirements-dev.txt)
 cd backend && source venv/bin/activate && python -m pytest
+
+# Frontend tests (vitest, pure functions in src/lib; runs with TZ=Asia/Bangkok)
+cd frontend && npm test
 ```
 
-No frontend tests or linter are configured yet.
+No linter is configured.
 
 Domain vocabulary lives in `GLOSSARY.md`; architectural decisions in `docs/adr/`. Use the glossary's terms in code and prose.
 
@@ -72,9 +75,14 @@ React 18 SPA with React Router v7. All routing is URL-based via `react-router-do
 
 - `app.jsx` — router root; mounts `<Layout>` with nested page routes
 - `components/Layout.jsx` — sidebar nav shell
-- `pages/` — one file per route: `Dashboard`, `Products`, `Transactions`, `Forecasting`, `SalesUpload`, `Analytics`
-- `services/api.js` — single `apiCall()` helper that fetches from `http://localhost:8000` directly (no proxy configured in vite.config.js)
-- Charts use **Recharts**; icons use **lucide-react**; toasts use **react-hot-toast**
+- `pages/` — one file per route: `Dashboard`, `Products`, `Transactions`, `Forecasting`, `SalesUpload`, `Analytics`. Pages hold state, data fetching and layout only
+- `components/<page>/` — the pieces of one page (`dashboard/`, `analytics/`, `forecast/`); `ProductModal` / `TransactionModal` at the top level
+- `components/ui/` — shared building blocks: `Card`, `StatCard`, `MetricCard`, `Modal` + `ModalActions`, `FormControls` (`Field`, `Input`, `Select`, `Textarea`, `ProductOptions`), `Spinner`, `Skeleton`, `EmptyState`, `ConfirmationModal`
+- `lib/` — pure, tested functions: `forecastChart.js` (weekly grouping, cost curve, sawtooth simulation), `format.js` (Thai dates in Asia/Bangkok, baht), `download.js`
+- `hooks/useForm.js` — form state + `bind(field, parse)` for inputs
+- `constants.js` — `API_URL` (from `VITE_API_URL`, default `http://localhost:8000`), chart colors, tooltip style, labels
+- `services/api.js` — `apiCall()` (toasts errors), `sendJson()`, `uploadFile()`; fetches the backend directly (no Vite proxy)
+- Charts use **Recharts**; icons use **lucide-react**; toasts use **react-hot-toast**. Tailwind classes that vary by prop are spelled out in full in lookup maps (see `StatCard`, `MetricCard`) so Tailwind can find them
 
 ### Key data flow to know
 
