@@ -1,62 +1,26 @@
-import sqlite3
-import pandas as pd
-import numpy as np
-from datetime import datetime, timedelta
+"""Reset the database and fill it with mock Products, Sales and transactions.
+
+Run from backend/:  python -m scripts.generate_mock_data
+"""
 import random
+from datetime import datetime, timedelta
 
-# Initialize database
-DATABASE = "inventory.db"
+import numpy as np
 
-def init_database():
-    conn = sqlite3.connect(DATABASE)
-    cursor = conn.cursor()
-    
-    # Drop existing tables
-    cursor.execute("DROP TABLE IF EXISTS transactions")
-    cursor.execute("DROP TABLE IF EXISTS sales_history")
-    cursor.execute("DROP TABLE IF EXISTS products")
-    
-    # Create tables
-    cursor.execute("""
-        CREATE TABLE products (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            code TEXT UNIQUE NOT NULL,
-            name TEXT NOT NULL,
-            category TEXT,
-            unit TEXT,
-            unit_cost REAL,
-            ordering_cost REAL,
-            holding_cost_percentage REAL,
-            lead_time_days INTEGER,
-            current_stock INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
+import db
+
+
+def reset_database():
+    """Drop every table and recreate the schema. Returns an open connection."""
+    conn = db.connect()
+    conn.executescript("""
+        DROP TABLE IF EXISTS transactions;
+        DROP TABLE IF EXISTS sales_history;
+        DROP TABLE IF EXISTS products;
     """)
-    
-    cursor.execute("""
-        CREATE TABLE sales_history (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            product_id INTEGER,
-            sale_date DATE,
-            quantity INTEGER,
-            FOREIGN KEY (product_id) REFERENCES products(id)
-        )
-    """)
-    
-    cursor.execute("""
-        CREATE TABLE transactions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            product_id INTEGER,
-            transaction_type TEXT,
-            quantity INTEGER,
-            transaction_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            note TEXT,
-            FOREIGN KEY (product_id) REFERENCES products(id)
-        )
-    """)
-    
-    conn.commit()
+    db.init_db(conn)
     return conn
+
 
 def generate_seasonal_pattern(base_demand, num_days, trend=0.0, seasonality_strength=0.3):
     """Generate sales with trend and seasonality"""
@@ -378,41 +342,28 @@ def generate_recent_transactions(conn, product_ids):
 
 def main():
     print("Initializing database...")
-    conn = init_database()
-    
-    print("Inserting products...")
-    product_ids = insert_products(conn)
-    print(f"Inserted {len(product_ids)} products")
-    
-    print("Generating 36 months of sales data...")
-    generate_sales_data(conn, product_ids, months=36)
-    
-    print("Generating recent transactions...")
-    generate_recent_transactions(conn, product_ids)
-    
-    conn.close()
-    print("\n✅ Mock data generation completed successfully!")
-    print(f"Database file: {DATABASE}")
-    
-    # Display summary
-    conn = sqlite3.connect(DATABASE)
-    cursor = conn.cursor()
-    
-    cursor.execute("SELECT COUNT(*) FROM products")
-    product_count = cursor.fetchone()[0]
-    
-    cursor.execute("SELECT COUNT(*) FROM sales_history")
-    sales_count = cursor.fetchone()[0]
-    
-    cursor.execute("SELECT COUNT(*) FROM transactions")
-    trans_count = cursor.fetchone()[0]
-    
-    print(f"\nSummary:")
-    print(f"  Products: {product_count}")
-    print(f"  Sales records: {sales_count}")
-    print(f"  Transactions: {trans_count}")
-    
-    conn.close()
+    conn = reset_database()
+    try:
+        print("Inserting products...")
+        product_ids = insert_products(conn)
+        print(f"Inserted {len(product_ids)} products")
+
+        print("Generating 36 months of sales data...")
+        generate_sales_data(conn, product_ids, months=36)
+
+        print("Generating recent transactions...")
+        generate_recent_transactions(conn, product_ids)
+
+        print("\n✅ Mock data generation completed successfully!")
+        print(f"Database file: {db.database_path()}")
+
+        print("\nSummary:")
+        for label, table in [("Products", "products"), ("Sales records", "sales_history"),
+                             ("Transactions", "transactions")]:
+            count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+            print(f"  {label}: {count}")
+    finally:
+        conn.close()
 
 if __name__ == "__main__":
     main()

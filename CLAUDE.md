@@ -14,17 +14,31 @@ cd backend && source venv/bin/activate && python main.py
 # Frontend only (http://localhost:3000)
 cd frontend && npm run dev
 
-# Seed database (only needed if inventory.db doesn't exist)
-cd backend && source venv/bin/activate && python generate_mock_data.py
+# Seed database (drops and recreates inventory.db)
+cd backend && source venv/bin/activate && python -m scripts.generate_mock_data
+
+# Backend tests (first time: pip install -r requirements-dev.txt)
+cd backend && source venv/bin/activate && python -m pytest
 ```
 
-There is no test suite and no linter configured.
+No frontend tests or linter are configured yet.
+
+Domain vocabulary lives in `GLOSSARY.md`; architectural decisions in `docs/adr/`. Use the glossary's terms in code and prose.
 
 ## Architecture
 
-### Backend — `backend/main.py`
+### Backend — `backend/`
 
-Single-file FastAPI app. All routes, Pydantic models, DB setup, and business logic live here. Uses raw `sqlite3` (not an ORM); `conn.row_factory = sqlite3.Row` lets rows be cast to `dict`.
+FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_factory = sqlite3.Row` lets rows be cast to `dict`.
+
+- `main.py` — builds the app, CORS, `lifespan` (runs `init_db`), mounts routers
+- `db.py` — schema, `connect()`, `connection()` context manager, and the `DbConnection` FastAPI dependency (one connection per request, always closed). DB path defaults to `backend/inventory.db`; override with `INVENTORY_DB`
+- `models.py` — Pydantic request bodies
+- `forecasting.py` — ARIMA (`to_daily_series`, `find_best_arima_params`, `forecast_demand`)
+- `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()`, the single helper all routes use for reorder figures
+- `routes/` — one `APIRouter` per area (`products`, `transactions`, `sales`, `forecast`, `dashboard`, `analytics`)
+- `scripts/` — `generate_mock_data`, `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
+- `tests/` — pytest; the `client` fixture gives each test a fresh temp database
 
 **Database schema (3 tables):**
 - `products` — catalog with EOQ inputs (`unit_cost`, `ordering_cost`, `holding_cost_percentage`, `lead_time_days`, `current_stock`)
@@ -34,9 +48,9 @@ Single-file FastAPI app. All routes, Pydantic models, DB setup, and business log
 **ARIMA pipeline:**
 1. `find_best_arima_params()` — grid-searches `(p,d,q)` up to `(3,2,3)` by AIC; runs ADF test to decide `d` range
 2. `forecast_demand()` — requires ≥10 data points; resamples to daily, fits ARIMA, returns forecast + confidence intervals
-3. `get_product_demand_metrics()` — shared helper that computes `avg_daily` and `demand_std` from `sales_history`; used consistently across `/api/forecast`, `/api/dashboard`, and `/api/analytics`
+3. `get_product_demand_metrics()` (in `inventory.py`) — computes `avg_daily` and `demand_std` from `sales_history`; feeds `compute_inventory_policy()`
 
-**Inventory math helpers:** `calculate_eoq()`, `calculate_safety_stock()` (Z-score, 95% default), `calculate_rop()`
+**Inventory math helpers:** `calculate_eoq()`, `calculate_safety_stock()` (Z-score, 95% default), `calculate_rop()`. ADR 0001/0002 describe the planned move to Forecast-driven, cached Inventory Policies.
 
 **API routes:**
 | Route | Purpose |
@@ -64,4 +78,4 @@ React 18 SPA with React Router v7. All routing is URL-based via `react-router-do
 
 ### Key data flow to know
 
-`'out'` transactions → automatically written to `sales_history` → feeds ARIMA forecasts and all analytics. If sales history is sparse (< 10 rows for a product), `forecast_demand()` returns `None` and the API returns a fallback response with no forecast data.
+`'out'` transactions → automatically written to `sales_history` → feeds ARIMA forecasts and all analytics. If sales history is sparse (< 10 rows for a product), `/api/forecast` returns 400.

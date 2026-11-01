@@ -64,10 +64,19 @@ cd backend
 python3 -m venv venv
 source venv/bin/activate  # On Windows: venv\Scripts\activate
 pip install -r requirements.txt
+python -m scripts.generate_mock_data   # optional: reset the DB with mock data
 python main.py
 ```
 
 Backend will run on `http://localhost:8000`
+
+Run the backend tests with:
+
+```bash
+cd backend
+pip install -r requirements-dev.txt
+python -m pytest
+```
 
 ### Frontend Setup
 
@@ -100,10 +109,16 @@ API documentation available at `http://localhost:8000/docs`
 ```
 stock-forcasting-with-react-fastapi/
 ├── backend/
-│   ├── main.py              # FastAPI application
-│   ├── generate_mock_data.py # Mock data generator
+│   ├── main.py              # FastAPI app: middleware + router wiring
+│   ├── db.py                # SQLite schema and connections
+│   ├── models.py            # Request bodies
+│   ├── forecasting.py       # ARIMA forecasting
+│   ├── inventory.py         # EOQ, Safety Stock, Reorder Point
+│   ├── routes/              # One router per API area
+│   ├── scripts/             # Mock data, demo, and export helpers
+│   ├── tests/               # pytest suite
 │   ├── requirements.txt     # Python dependencies
-│   └── inventory.db        # SQLite database (generated)
+│   └── inventory.db         # SQLite database (generated)
 ├── frontend/
 │   ├── src/
 │   │   ├── app.jsx         # Main React component

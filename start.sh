@@ -35,7 +35,7 @@ fi
 # Check if database exists, if not generate mock data
 if [ ! -f "inventory.db" ]; then
     echo "🗄️  สร้างข้อมูลตัวอย่าง..."
-    ./venv/bin/python generate_mock_data.py
+    ./venv/bin/python -m scripts.generate_mock_data
 fi
 
 # Start backend in background

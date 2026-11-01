@@ -65,3 +65,4 @@ Thumbs.db
 # Data
 *.csv
 *.txt
+!requirements*.txt
