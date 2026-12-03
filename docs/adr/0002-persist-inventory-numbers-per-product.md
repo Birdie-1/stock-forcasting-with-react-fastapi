@@ -1,0 +1,3 @@
+# Persist each Product's Forecast-derived numbers, recompute lazily
+
+A single ARIMA grid search takes about 4 seconds, and the Dashboard and Analytics need a Reorder Point for every Product (about 1 minute for 15 Products if computed on request). We store each Product's computed numbers in a SQLite table together with the latest sale date they were computed from. A row is marked stale when that Product's inputs change and is recomputed on the next read. We chose this over an in-memory cache (cold and slow after every restart) and a nightly batch job (numbers up to a day old, plus a scheduler to run).

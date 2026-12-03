@@ -1,0 +1,9 @@
+# Render Blueprint: New > Blueprint > pick this repo.
+services:
+  - type: web
+    name: stock-forecasting-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    healthCheckPath: /
