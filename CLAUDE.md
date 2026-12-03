@@ -24,7 +24,7 @@ cd backend && source venv/bin/activate && python -m pytest
 cd frontend && npm test
 ```
 
-No linter is configured.
+No linter is configured. CI (`.github/workflows/ci.yml`) runs pytest, vitest and `npm run build` on every push and PR.
 
 Domain vocabulary lives in `GLOSSARY.md`; architectural decisions in `docs/adr/`. Use the glossary's terms in code and prose.
 
@@ -34,13 +34,14 @@ Domain vocabulary lives in `GLOSSARY.md`; architectural decisions in `docs/adr/`
 
 FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_factory = sqlite3.Row` lets rows be cast to `dict`.
 
-- `main.py` — builds the app, CORS, `lifespan` (runs `init_db`), mounts routers
+- `main.py` — builds the app, CORS, `lifespan` (runs `init_db`; with `SEED_DEMO_DATA=1` also seeds an empty DB via `scripts.generate_mock_data.seed_if_empty`), mounts routers
 - `db.py` — schema, `connect()`, `connection()` context manager, and the `DbConnection` FastAPI dependency (one connection per request, always closed). DB path defaults to `backend/inventory.db`; override with `INVENTORY_DB`
 - `models.py` — Pydantic request bodies
 - `forecasting.py` — ARIMA (`to_daily_series`, `find_best_arima_params`, `forecast_demand`)
 - `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()`, the single helper all routes use for reorder figures
 - `routes/` — one `APIRouter` per area (`products`, `transactions`, `sales`, `forecast`, `dashboard`, `analytics`)
-- `scripts/` — `generate_mock_data`, `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
+- `scripts/` — `generate_mock_data` (seeded; sales end yesterday Bangkok time, transactions stored in UTC), `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
+- `Dockerfile` — demo image: DB in `/tmp`, `SEED_DEMO_DATA=1`, listens on `$PORT`. `render.yaml` (repo root) deploys it; `frontend/vercel.json` handles SPA rewrites
 - `tests/` — pytest; the `client` fixture gives each test a fresh temp database
 
 **Database schema (3 tables):**
