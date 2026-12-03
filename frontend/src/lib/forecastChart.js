@@ -105,8 +105,9 @@ export function combineSeries(history, forecastPoints) {
 const COST_CURVE_POINTS = 20;
 
 /** Holding, ordering and total yearly cost for order quantities from 0.5x to 2x EOQ, plus the EOQ itself. */
-export function costCurve(metrics, product) {
-  const { eoq, annual_demand } = metrics;
+export function costCurve(policy, product) {
+  const { eoq, annual_demand } = policy;
+  if (!eoq || eoq <= 0) return [];
   const holdingCostPerUnit = product.unit_cost * product.holding_cost_percentage;
   const costsAt = (qty) => {
     const holding = (qty / 2) * holdingCostPerUnit;
@@ -131,14 +132,22 @@ const SAWTOOTH_CYCLES = 3;
 const SAWTOOTH_MAX_DAYS = 365;
 
 /**
- * Simulates On-hand Stock day by day: start at EOQ + Safety Stock, consume the
- * average daily demand, order EOQ when stock reaches the Reorder Point, and
- * receive it after the lead time. An arrival adds a second point on the same
- * day so the line jumps vertically.
+ * Simulates On-hand Stock day by day under the Inventory Policy: consume the
+ * average daily demand and order EOQ whenever stock on hand plus stock already
+ * on order is at or below the Reorder Point; each order arrives after the lead
+ * time. Counting stock on order lets several orders be outstanding at once, which
+ * is what keeps the shelf stocked when lead-time demand is larger than EOQ
+ * (Reorder Point > EOQ + Safety Stock). An arrival adds a second point on the
+ * same day so the line jumps vertically.
+ *
+ * Starts at EOQ + Safety Stock (just after a delivery), or at the Reorder Point
+ * when that is higher, so the first cycle is already in steady state.
+ * Returns [] when the policy has no positive EOQ or demand to simulate.
  */
-export function sawtoothSeries(metrics, product) {
-  const { eoq, safety_stock, reorder_point, avg_daily_demand } = metrics;
+export function sawtoothSeries(policy, product) {
+  const { eoq, safety_stock, reorder_point, avg_daily_demand } = policy;
   const { lead_time_days } = product;
+  if (!(eoq > 0) || !(avg_daily_demand > 0) || reorder_point == null) return [];
 
   const cycleLength = eoq / avg_daily_demand;
   const totalDays = Math.min(
@@ -154,18 +163,22 @@ export function sawtoothSeries(metrics, product) {
     safetyStock: safety_stock,
   });
 
-  let stock = Math.round(eoq + safety_stock);
-  let arrivalDay = null;
+  let stock = Math.max(eoq + safety_stock, reorder_point);
+  const arrivals = []; // arrival days of outstanding orders, earliest first
   for (let day = 1; day <= totalDays; day++) {
     record(day, stock);
 
-    if (arrivalDay !== null && day >= arrivalDay) {
-      stock += eoq;
-      arrivalDay = null;
+    let arrived = 0;
+    while (arrivals.length > 0 && arrivals[0] <= day) {
+      arrivals.shift();
+      arrived += 1;
+    }
+    if (arrived > 0) {
+      stock += eoq * arrived;
       record(day, stock);
     }
-    if (stock <= reorder_point && arrivalDay === null) {
-      arrivalDay = day + lead_time_days;
+    while (stock + eoq * arrivals.length <= reorder_point) {
+      arrivals.push(day + lead_time_days);
     }
     stock -= avg_daily_demand;
   }

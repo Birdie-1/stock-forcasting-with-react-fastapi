@@ -7,25 +7,20 @@ the script, or start the API with SEED_DEMO_DATA=1, and the charts start from to
 """
 import random
 from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
 
 import numpy as np
 
 import db
+from shopday import shop_now
 
-SHOP_TIMEZONE = ZoneInfo("Asia/Bangkok")
 RANDOM_SEED = 42
-
-
-def shop_now() -> datetime:
-    """The current time in the shop's timezone, as a naive datetime."""
-    return datetime.now(SHOP_TIMEZONE).replace(tzinfo=None)
 
 
 def reset_database():
     """Drop every table and recreate the schema. Returns an open connection."""
     conn = db.connect()
     conn.executescript("""
+        DROP TABLE IF EXISTS inventory_policies;
         DROP TABLE IF EXISTS transactions;
         DROP TABLE IF EXISTS sales_history;
         DROP TABLE IF EXISTS products;

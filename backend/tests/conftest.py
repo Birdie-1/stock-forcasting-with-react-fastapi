@@ -1,13 +1,16 @@
-from datetime import date, timedelta
+from datetime import timedelta
 
 import pytest
 from fastapi.testclient import TestClient
+
+from shopday import last_complete_shop_day
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     """A TestClient backed by a fresh, empty SQLite database."""
     monkeypatch.setenv("INVENTORY_DB", str(tmp_path / "test.db"))
+    monkeypatch.setenv("POLICY_WARM_UP", "0")  # tests call warm_up() directly when they need it
 
     from main import app
     with TestClient(app) as test_client:  # context manager runs startup -> init_db
@@ -33,8 +36,8 @@ def make_product(client, **overrides):
 
 
 def add_daily_sales(client, product_id, quantities, end=None):
-    """Insert one Sale per day, the last one dated `end` (default: yesterday)."""
-    end = end or date.today() - timedelta(days=1)
+    """Sales Backfill of one Sale per Shop Day, the last one dated `end` (default: yesterday)."""
+    end = end or last_complete_shop_day()
     start = end - timedelta(days=len(quantities) - 1)
     sales = [
         {"product_id": product_id, "sale_date": (start + timedelta(days=i)).isoformat(), "quantity": q}

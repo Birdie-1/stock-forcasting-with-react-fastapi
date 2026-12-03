@@ -42,11 +42,11 @@ _Avoid_: Date (unqualified), UTC day
 ## Demand and planning
 
 **Demand**:
-How much of a Product customers buy per Shop Day, as evidenced by its Sales. A Shop Day up to today with no Sales counts as zero Demand.
+How much of a Product customers buy per Shop Day, as evidenced by its Sales. A complete Shop Day (up to yesterday) with no Sales counts as zero Demand; today is still in progress, so its Sales count from tomorrow.
 _Avoid_: Usage, consumption
 
 **Forecast**:
-The projected Demand for a Product for each Shop Day starting tomorrow, derived from its Sales history up to today.
+The projected Demand for a Product for each Shop Day starting tomorrow, derived from its Demand up to yesterday, the last complete Shop Day.
 Thai: พยากรณ์
 _Avoid_: Prediction, projection
 

@@ -3,14 +3,14 @@ import { Activity, BarChart3, ChevronDown, Package, PieChart as PieIcon, Trendin
 import { apiCall } from '../services/api';
 import { Skeleton } from '../components/ui/Skeleton';
 import {
-  CategoryValueChart, SalesTrendChart, StockHealthChart, TopProductsChart,
+  CategoryValueChart, SalesTrendChart, StockStatusChart, TopProductsChart,
 } from '../components/analytics/AnalyticsCharts';
 
 const CHARTS = [
   { value: 'sales', label: 'ยอดขายรายวัน (30 วันล่าสุด)', icon: TrendingUp, Chart: SalesTrendChart },
   { value: 'top_products', label: '10 อันดับสินค้าขายดี', icon: BarChart3, Chart: TopProductsChart },
   { value: 'category', label: 'สัดส่วนมูลค่าสินค้าตามหมวดหมู่', icon: PieIcon, Chart: CategoryValueChart },
-  { value: 'health', label: 'ความเสี่ยงของสต๊อก (Stock Health)', icon: Package, Chart: StockHealthChart },
+  { value: 'status', label: 'สถานะสต๊อก (Stock Status)', icon: Package, Chart: StockStatusChart },
 ];
 
 const LoadError = ({ onRetry }) => (
@@ -22,12 +22,12 @@ const LoadError = ({ onRetry }) => (
   </div>
 );
 
-const TurnRateCard = ({ turnRate }) => (
+const InventoryTurnoverCard = ({ turnover }) => (
   <div className="bg-white rounded-xl p-6 border border-gray-100 shadow-sm flex items-center justify-between max-w-sm">
     <div>
-      <p className="text-sm font-medium text-gray-500">อัตราการหมุนเวียน (Inventory Turn)</p>
-      <p className="text-4xl font-bold text-gray-900 mt-2">{turnRate}x</p>
-      <p className="text-xs text-gray-400 mt-1">ยิ่งมากยิ่งดี (ขายออกเร็ว)</p>
+      <p className="text-sm font-medium text-gray-500">อัตราการหมุนเวียนสินค้า (Inventory Turnover)</p>
+      <p className="text-4xl font-bold text-gray-900 mt-2">{turnover}x <span className="text-base font-medium text-gray-500">ต่อปี</span></p>
+      <p className="text-xs text-gray-400 mt-1">ต้นทุนขาย 365 วันล่าสุด ÷ มูลค่าสต๊อกปัจจุบัน · ยิ่งมากยิ่งขายออกเร็ว</p>
     </div>
     <div className="bg-blue-100 p-4 rounded-xl">
       <Activity className="w-8 h-8 text-blue-600" />
@@ -87,7 +87,7 @@ const Analytics = () => {
         </div>
       </div>
 
-      <TurnRateCard turnRate={data.turn_rate} />
+      <InventoryTurnoverCard turnover={data.inventory_turnover} />
 
       <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-8">
         <div className="mb-6">

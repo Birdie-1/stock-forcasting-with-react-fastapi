@@ -34,15 +34,15 @@ const Dashboard = () => {
     <div className="space-y-6 animate-in fade-in duration-500">
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatCard label="สินค้าทั้งหมด" value={stats?.total_products || 0} icon={Package} accent="amber" />
-        <StatCard label="ต้องสั่งซื้อ" value={stats?.low_stock_count || 0} icon={AlertTriangle} accent="red" />
+        <StatCard label="ต้องสั่งซื้อ / หมดสต๊อก" value={stats?.reorder_products?.length || 0} icon={AlertTriangle} accent="red" />
         <StatCard label="มูลค่าสต๊อก" value={formatBaht(stats?.total_stock_value || 0)} icon={DollarSign} accent="emerald" />
       </div>
 
-      <ReorderAlerts products={stats?.low_stock_products} />
+      <ReorderAlerts products={stats?.reorder_products} />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <RecentTransactions transactions={stats?.recent_transactions} />
-        <StockStatusChart totalProducts={stats?.total_products || 0} reorderCount={stats?.low_stock_count || 0} />
+        <StockStatusChart counts={stats?.stock_status_counts} />
       </div>
     </div>
   );

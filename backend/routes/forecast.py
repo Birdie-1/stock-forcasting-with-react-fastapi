@@ -1,58 +1,52 @@
-from datetime import timedelta
+from datetime import date
 
-import pandas as pd
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Query
 
 from db import DbConnection
-from forecasting import MIN_SALES_FOR_FORECAST, forecast_demand
-from inventory import compute_inventory_policy
+from forecasting import FittedModel, daily_demand, fit_arima, forecast_dates
+from policies import get_inventory_policy, stock_status
 from routes.products import get_product_or_404
 
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
 
 
 @router.get("/{product_id}")
-def get_forecast(product_id: int, conn: DbConnection, periods: int = 30):
+def get_forecast(product_id: int, conn: DbConnection, periods: int = Query(30, ge=1, le=365)):
+    """A Product's Inventory Policy, Stock Status, and a `periods`-day Forecast starting tomorrow.
+
+    The policy always uses its own Planning Horizon, whatever `periods` is. When no
+    Forecast is possible (fewer than 10 Sales, or no ARIMA fit) `forecast` is null and
+    the policy says which basis it fell back to.
+    """
     product = get_product_or_404(conn, product_id)
-    sales = [
-        dict(row)
-        for row in conn.execute(
-            "SELECT sale_date, quantity FROM sales_history WHERE product_id = ? ORDER BY sale_date",
-            (product_id,),
-        ).fetchall()
-    ]
-    if len(sales) < MIN_SALES_FOR_FORECAST:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Insufficient sales data for forecasting (minimum {MIN_SALES_FOR_FORECAST} records)",
-        )
-
-    values, confidence_intervals, arima_order = forecast_demand(sales, periods)
-    if values is None:
-        raise HTTPException(status_code=500, detail="Forecasting failed")
-    p, d, q = arima_order
-
-    policy = compute_inventory_policy(product, conn)
-    last_sale_date = pd.to_datetime(sales[-1]["sale_date"])
-    forecast_dates = [(last_sale_date + timedelta(days=i + 1)).strftime("%Y-%m-%d") for i in range(periods)]
-    needs_reorder = product["current_stock"] <= policy["reorder_point"]
+    policy = get_inventory_policy(conn, product)
 
     return {
         "product": product,
-        "forecast": {
-            "dates": forecast_dates,
-            "values": values,
-            "confidence_intervals": confidence_intervals,
-            "arima_params": {"p": p, "d": d, "q": q},
-        },
-        "metrics": {
-            "avg_daily_demand": round(policy["avg_daily_demand"], 2),
-            "demand_std": round(policy["demand_std"], 2),
-            "annual_demand": round(policy["annual_demand"], 2),
-            "eoq": policy["eoq"],
-            "safety_stock": policy["safety_stock"],
-            "reorder_point": policy["reorder_point"],
-            "current_stock": product["current_stock"],
-            "stock_status": "ต้องสั่งซื้อ" if needs_reorder else "ปกติ",
-        },
+        "stock_status": stock_status(product["current_stock"], policy.reorder_point),
+        "inventory_policy": policy.to_api(),
+        "forecast": _forecast(conn, product_id, policy.arima_order, policy.demand_through, periods),
+    }
+
+
+def _forecast(conn, product_id: int, order, demand_through: str, periods: int) -> dict | None:
+    """Refit the cached ARIMA order (one fit, not a grid search) and forecast `periods` days."""
+    if order is None:
+        return None
+    sales = [
+        dict(row) for row in conn.execute(
+            "SELECT sale_date, quantity FROM sales_history WHERE product_id = ?", (product_id,)
+        )
+    ]
+    through = date.fromisoformat(demand_through)
+    result = fit_arima(daily_demand(sales, through), order)
+    if result is None:
+        return None
+    values, confidence_intervals = FittedModel(order, result).forecast(periods)
+    p, d, q = order
+    return {
+        "dates": forecast_dates(through, periods),
+        "values": values,
+        "confidence_intervals": confidence_intervals,
+        "arima_params": {"p": p, "d": d, "q": q},
     }

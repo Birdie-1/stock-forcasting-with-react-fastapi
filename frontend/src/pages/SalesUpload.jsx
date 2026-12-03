@@ -11,6 +11,39 @@ WHI001,2024-01-01,25
 VOD001,2024-01-01,30
 BEE001,2024-01-02,85`;
 
+const UPLOAD_MODES = [
+  {
+    value: 'record',
+    title: 'บันทึกยอดขาย (ตัดสต๊อก)',
+    description: 'ทุกแถวเป็นยอดขายพร้อมรายการจ่ายออก และหักจากสต๊อกคงเหลือ สต๊อกต้องพอ',
+  },
+  {
+    value: 'backfill',
+    title: 'นำเข้ายอดขายย้อนหลัง (Backfill)',
+    description: 'บันทึกเฉพาะประวัติยอดขาย ไม่แตะสต๊อก ใช้เมื่อสต๊อกที่นับไว้รวมยอดขายเหล่านี้แล้ว',
+  },
+];
+
+const ModePicker = ({ mode, onChange, disabled }) => (
+  <fieldset className="grid grid-cols-1 md:grid-cols-2 gap-3" disabled={disabled}>
+    <legend className="text-sm font-semibold text-gray-800 mb-2">ประเภทการนำเข้า</legend>
+    {UPLOAD_MODES.map(({ value, title, description }) => (
+      <label
+        key={value}
+        className={`p-4 rounded-lg border cursor-pointer transition-colors ${
+          mode === value ? 'border-amber-500 bg-amber-50' : 'border-gray-200 hover:border-amber-300'
+        }`}
+      >
+        <div className="flex items-center gap-2">
+          <input type="radio" name="upload-mode" value={value} checked={mode === value} onChange={() => onChange(value)} />
+          <span className="font-medium text-gray-900">{title}</span>
+        </div>
+        <p className="text-sm text-gray-600 mt-1">{description}</p>
+      </label>
+    ))}
+  </fieldset>
+);
+
 const UploadResult = ({ result }) => (
   <div className={`p-4 rounded-lg flex items-center gap-3 ${
     result.success ? 'bg-green-50 text-green-800 border border-green-200' : 'bg-red-50 text-red-800 border border-red-200'
@@ -20,13 +53,14 @@ const UploadResult = ({ result }) => (
         ? <Check className="w-4 h-4 text-green-700" strokeWidth={2} />
         : <X className="w-4 h-4 text-red-700" strokeWidth={2} />}
     </div>
-    <p className="font-medium">{result.message}</p>
+    <p className="font-medium break-words">{result.message}</p>
   </div>
 );
 
 const SalesUpload = () => {
   const [uploading, setUploading] = useState(false);
   const [uploadResult, setUploadResult] = useState(null);
+  const [mode, setMode] = useState('record');
 
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
@@ -35,7 +69,7 @@ const SalesUpload = () => {
     setUploading(true);
     setUploadResult(null);
     try {
-      const result = await uploadFile('/api/sales/upload', file);
+      const result = await uploadFile('/api/sales/upload', file, { mode });
       setUploadResult({ success: true, message: result.message });
       toast.success('อัพโหลดข้อมูลสำเร็จ');
     } catch (error) {
@@ -56,10 +90,13 @@ const SalesUpload = () => {
           <div className="text-center mb-8">
             <Upload className="w-16 h-16 text-amber-600 mx-auto mb-4" />
             <h3 className="text-xl font-bold text-gray-900 mb-2">อัพโหลดไฟล์ CSV</h3>
-            <p className="text-gray-800 font-medium">ไฟล์ต้องมีคอลัมน์: product_code, date, quantity</p>
+            <p className="text-gray-800 font-medium">ไฟล์ต้องมีคอลัมน์: product_code, date (YYYY-MM-DD), quantity</p>
+            <p className="text-sm text-gray-500 mt-1">ถ้ามีแถวใดผิด จะไม่นำเข้าเลยทั้งไฟล์ และแจ้งทุกแถวที่ต้องแก้</p>
           </div>
 
           <div className="space-y-4">
+            <ModePicker mode={mode} onChange={setMode} disabled={uploading} />
+
             <div className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center hover:border-amber-500 transition-colors group cursor-pointer relative">
               <input
                 type="file"

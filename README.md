@@ -13,22 +13,24 @@ A shop owner who reorders by gut feeling ends up with two kinds of losses: empty
 | Question | Answer used here |
 |---|---|
 | How much to order each time? | **EOQ** (Economic Order Quantity), which balances ordering cost against holding cost |
-| How much buffer to keep for bad weeks? | **Safety Stock** at a 95% service level (Z-score × demand std × √lead time) |
-| When to place the order? | **Reorder Point** = demand during lead time + Safety Stock |
+| How much buffer to keep for bad weeks? | **Safety Stock** at a 95% service level (Z-score × the forecast's daily error × √lead time) |
+| When to place the order? | **Reorder Point** = forecast demand over the lead time + Safety Stock |
 | What will demand look like next month? | **ARIMA** fitted per product, with `(p,d,q)` chosen by AIC grid search and an ADF test for stationarity |
 
-The dashboard turns those numbers into a short list: products at or below their Reorder Point, with the quantity to order.
+The forecast feeds the reorder numbers directly: lead-time demand is the sum of the forecast, and EOQ uses the forecast's average over a 30-day planning horizon. Products with fewer than 10 sales fall back to plain historical averages, and the UI shows which basis was used. All quantities are whole units, rounded up.
 
-![Forecasting page: EOQ, Safety Stock, Reorder Point cards and an ARIMA forecast with 95% confidence interval](docs/screenshots/forecast.png)
+Every product gets one **Stock Status**, shared by all screens: *Out of Stock* (nothing on hand), *Reorder* (at or below the Reorder Point) or *Healthy*. The dashboard turns that into a short list of products to order, with the quantity.
+
+![Forecasting page: EOQ, Safety Stock and Reorder Point cards from the ARIMA forecast, the forecast with its 95% confidence interval, the total cost curve and the sawtooth stock simulation](docs/screenshots/forecast.png)
 
 ## Features
 
-- **Dashboard**: stock value, products that need reordering with a recommended order quantity, recent transactions, stock status
+- **Dashboard**: stock value, products that are out of stock or need reordering with a recommended order quantity, recent transactions, stock status
 - **Forecasting**: per-product ARIMA forecast with a 95% confidence band, a total cost curve showing where EOQ sits, and a sawtooth simulation of stock over time
-- **Products**: CRUD with the cost inputs EOQ needs (unit cost, ordering cost, holding cost %, lead time)
+- **Products**: CRUD with the cost inputs EOQ needs (unit cost, ordering cost, holding cost %, lead time), with each product's Stock Status. Products that already have sales or transactions can't be deleted
 - **Transactions**: stock-in / stock-out log. Every stock-out is also recorded as a sale, so forecasts learn from day-to-day use
-- **Sales import**: CSV upload (`product_code,date,quantity`) for historical data
-- **Analytics**: sales trends, best sellers, stock value by category
+- **Sales import**: CSV upload (`product_code,date,quantity`) in two modes: *Record sales* (each row also takes stock out) or *Backfill* (history only, stock untouched). The whole file is validated first; one bad row and nothing is imported
+- **Analytics**: sales trends, best sellers, stock value by category, stock status, inventory turnover over the last 365 days
 
 The UI is in Thai (the target user is a Thai shop owner). Dates and "today" use Asia/Bangkok time.
 
@@ -49,13 +51,15 @@ frontend (React SPA) ──fetch──▶ backend (FastAPI) ──▶ SQLite
                                    ├─ routes/        one router per area (products, transactions, sales,
                                    │                 forecast, dashboard, analytics)
                                    ├─ forecasting.py ARIMA: daily series → AIC grid search → forecast + CI
-                                   └─ inventory.py   EOQ / Safety Stock / ROP, one helper every route uses
+                                   ├─ inventory.py   EOQ / Safety Stock / ROP → Inventory Policy
+                                   └─ policies.py    per-product policy cache + Stock Status
 ```
 
-- **One source of truth for reorder numbers.** `compute_inventory_policy()` in `backend/inventory.py` is the only place EOQ, Safety Stock and Reorder Point are computed. The dashboard, forecast and analytics routes all call it, so they can't disagree.
+- **One source of truth for reorder numbers.** `compute_inventory_policy()` in `backend/inventory.py` is the only place EOQ, Safety Stock and Reorder Point are computed, and `get_inventory_policy()` / `stock_status()` in `backend/policies.py` are the only way routes read them. The dashboard, products, forecast and analytics routes can't disagree.
+- **Slow math is cached, not repeated.** One ARIMA grid search takes about 4 s, so each product's policy is stored in SQLite with the last day of data it used. It is marked stale when that product's sales or cost inputs change, recomputed on the next read, and the whole cache is warmed in a background thread at startup.
 - **Pages hold state, components draw.** `frontend/src/pages/` fetch data and lay out a page. Chart logic (weekly grouping, cost curve, sawtooth simulation) lives in plain functions in `frontend/src/lib/` with unit tests, so it can be tested without rendering React.
 - **Shared vocabulary.** [`GLOSSARY.md`](GLOSSARY.md) defines every domain term (Product, On-hand Stock, Reorder Point …) with its Thai UI label. Code, tests and docs use those words.
-- **Decisions are written down.** [`docs/adr/`](docs/adr/) records architectural decisions and why, e.g. moving Reorder Point from historical averages to the ARIMA forecast ([ADR 0001](docs/adr/0001-forecast-drives-reorder-point.md)) and caching per-product results because one ARIMA grid search takes ~4 s ([ADR 0002](docs/adr/0002-persist-inventory-numbers-per-product.md)). Both are planned, not yet implemented: today the reorder numbers come from historical demand.
+- **Decisions are written down.** [`docs/adr/`](docs/adr/) records architectural decisions and why, e.g. moving Reorder Point from historical averages to the ARIMA forecast ([ADR 0001](docs/adr/0001-forecast-drives-reorder-point.md)) and caching per-product results because one ARIMA grid search takes ~4 s ([ADR 0002](docs/adr/0002-persist-inventory-numbers-per-product.md)). Both are implemented.
 
 ## Getting started
 
@@ -106,14 +110,14 @@ All routes are under `/api`. Full interactive docs at `/docs`.
 | Method | Route | Purpose |
 |---|---|---|
 | GET / POST | `/api/products` | List (optional `?search=`) / create |
-| GET / PUT / DELETE | `/api/products/{id}` | Read / update / delete one product |
+| GET / PUT / DELETE | `/api/products/{id}` | Read / update / delete one product (delete returns 409 once it has sales or transactions) |
 | GET / POST | `/api/transactions` | Transaction log / record a stock-in or stock-out (updates stock atomically) |
 | POST | `/api/sales/bulk` | Insert sales records as JSON (does not touch stock) |
-| POST | `/api/sales/upload` | Import a sales CSV (`product_code,date,quantity`); deducts stock |
+| POST | `/api/sales/upload` | Import a sales CSV (`product_code,date,quantity`) with form field `mode=record` (also stock-out) or `mode=backfill` (sales only); all or nothing |
 | GET | `/api/sales/{product_id}` | Raw daily sales for a product |
-| GET | `/api/forecast/{product_id}` | ARIMA forecast + EOQ / Safety Stock / Reorder Point (needs ≥ 10 sales) |
-| GET | `/api/dashboard` | KPIs and products at or below their Reorder Point |
-| GET | `/api/analytics` | Sales trend, top products, value by category, stock health |
+| GET | `/api/forecast/{product_id}` | `stock_status`, `inventory_policy` (EOQ / Safety Stock / Reorder Point and their basis) and `forecast` (null with fewer than 10 sales) |
+| GET | `/api/dashboard` | KPIs, Stock Status counts, products that are out of stock or need reordering |
+| GET | `/api/analytics` | Sales trend, top products, value by category, Stock Status counts, inventory turnover |
 
 ## Deployment
 
@@ -130,7 +134,9 @@ backend/
   db.py              schema, connections, per-request DbConnection dependency
   models.py          request bodies
   forecasting.py     ARIMA
-  inventory.py       EOQ / Safety Stock / ROP
+  inventory.py       EOQ / Safety Stock / ROP → Inventory Policy
+  policies.py        policy cache, startup warm-up, Stock Status
+  shopday.py         Shop Days (Asia/Bangkok)
   routes/            one APIRouter per area
   scripts/           generate_mock_data, mock_low_stock, export_products
   tests/             pytest

@@ -1,9 +1,12 @@
-"""Pins current API behavior (including known quirks) before the refactor.
+"""API behavior, including the domain decisions in GLOSSARY.md and docs/adr/."""
+from datetime import timedelta
 
-Tests marked "current behavior" document things the domain decisions will
-deliberately change later; update them then, not before.
-"""
+from shopday import last_complete_shop_day, shop_today
 from tests.conftest import add_daily_sales, make_product
+
+
+def upload_csv(client, csv, mode):
+    return client.post("/api/sales/upload", files={"file": ("sales.csv", csv, "text/csv")}, data={"mode": mode})
 
 
 # --- Products -----------------------------------------------------------------
@@ -50,10 +53,45 @@ def test_update_with_no_fields_is_rejected(client):
     assert client.put(f"/api/products/{product_id}", json={}).status_code == 400
 
 
-def test_delete_product(client):
+def test_update_unknown_product_is_404(client):
+    assert client.put("/api/products/999", json={"name": "X"}).status_code == 404
+
+
+def test_delete_product_without_history(client):
     product_id = make_product(client)
     assert client.delete(f"/api/products/{product_id}").status_code == 200
     assert client.get(f"/api/products/{product_id}").status_code == 404
+
+
+def test_delete_is_blocked_for_a_product_with_sales(client):
+    product_id = make_product(client)
+    add_daily_sales(client, product_id, [1])
+    response = client.delete(f"/api/products/{product_id}")
+    assert response.status_code == 409
+    assert client.get(f"/api/products/{product_id}").status_code == 200
+
+
+def test_delete_is_blocked_for_a_product_with_transactions(client):
+    product_id = make_product(client)
+    client.post("/api/transactions", json={"product_id": product_id, "transaction_type": "in", "quantity": 1})
+    assert client.delete(f"/api/products/{product_id}").status_code == 409
+
+
+def test_products_carry_one_stock_status(client):
+    out = make_product(client, code="OUT", current_stock=0)
+    reorder = make_product(client, code="REORDER", current_stock=60)
+    make_product(client, code="NOSALES", current_stock=3)  # few units but no Sales: Healthy, no `< 10` rule
+    full = make_product(client, code="FULL", current_stock=500)
+    for product_id in (out, reorder, full):
+        add_daily_sales(client, product_id, [10] * 5)  # history basis: ROP = 70
+
+    by_code = {p["code"]: p for p in client.get("/api/products").json()}
+    assert {code: p["stock_status"] for code, p in by_code.items()} == {
+        "OUT": "out_of_stock", "REORDER": "reorder", "NOSALES": "healthy", "FULL": "healthy",
+    }
+    assert by_code["REORDER"]["reorder_point"] == 70
+    assert by_code["NOSALES"]["reorder_point"] is None
+    assert client.get(f"/api/products/{reorder}").json()["stock_status"] == "reorder"
 
 
 # --- Transactions -------------------------------------------------------------
@@ -66,12 +104,12 @@ def test_stock_in_increases_stock(client):
     assert client.get(f"/api/sales/{product_id}").json() == []
 
 
-def test_stock_out_decreases_stock_and_records_a_sale(client):
+def test_stock_out_decreases_stock_and_records_a_sale_on_todays_shop_day(client):
     product_id = make_product(client, current_stock=10)
     response = client.post("/api/transactions", json={"product_id": product_id, "transaction_type": "out", "quantity": 4})
     assert response.json()["new_stock"] == 6
     sales = client.get(f"/api/sales/{product_id}").json()
-    assert [s["quantity"] for s in sales] == [4]
+    assert [(s["sale_date"], s["quantity"]) for s in sales] == [(shop_today().isoformat(), 4)]
 
 
 def test_stock_out_beyond_on_hand_is_rejected(client):
@@ -111,95 +149,181 @@ def test_bulk_sales_do_not_touch_stock(client):
     assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 50
 
 
-def test_csv_upload_records_sales_deducts_stock_and_skips_unknown_codes(client):
+def test_bulk_sales_for_unknown_product_are_rejected(client):
+    """Foreign keys are enforced."""
+    response = client.post("/api/sales/bulk", json=[{"product_id": 999, "sale_date": "2024-01-01", "quantity": 1}])
+    assert response.status_code == 400
+
+
+def test_csv_backfill_records_sales_only(client):
     product_id = make_product(client, code="WHI001", current_stock=100)
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\nNOPE,2024-01-01,30\nWHI001,2024-01-02,5\n"
-    response = client.post("/api/sales/upload", files={"file": ("sales.csv", csv, "text/csv")})
-    assert response.status_code == 200
-    assert "2" in response.json()["message"]
-    assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 70
-    transactions = client.get("/api/transactions", params={"product_id": product_id}).json()
-    assert {t["note"] for t in transactions} == {"Auto-imported from CSV"}
+    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\nWHI001,2024-01-02,5\n"
+    response = upload_csv(client, csv, "backfill")
+    assert response.status_code == 200, response.text
+    assert response.json()["imported"] == 2
+    assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 100
+    assert client.get("/api/transactions").json() == []
     assert [s["sale_date"] for s in client.get(f"/api/sales/{product_id}").json()] == ["2024-01-01", "2024-01-02"]
 
 
-def test_csv_upload_can_drive_stock_negative(client):
-    """Current behavior: no stock check on CSV deduction."""
+def test_csv_record_writes_a_stock_out_per_sale_on_its_shop_day(client):
+    product_id = make_product(client, code="WHI001", current_stock=100)
+    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\nWHI001,2024-01-02,5\n"
+    response = upload_csv(client, csv, "record")
+    assert response.status_code == 200, response.text
+    assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 70
+    transactions = client.get("/api/transactions", params={"product_id": product_id}).json()
+    assert {t["note"] for t in transactions} == {"Auto-imported from CSV"}
+    # Midday Bangkok time, stored in UTC.
+    assert sorted(t["transaction_date"] for t in transactions) == ["2024-01-01 05:00:00", "2024-01-02 05:00:00"]
+
+
+def test_csv_upload_is_all_or_nothing(client):
+    product_id = make_product(client, code="WHI001", current_stock=100)
+    tomorrow = (shop_today() + timedelta(days=1)).isoformat()
+    csv = (
+        "product_code,date,quantity\n"
+        "WHI001,2024-01-01,25\n"
+        "NOPE,2024-01-01,30\n"
+        "WHI001,01/02/2024,5\n"
+        f"WHI001,{tomorrow},5\n"
+        "WHI001,2024-01-03,-2\n"
+    )
+    response = upload_csv(client, csv, "backfill")
+    assert response.status_code == 400
+    detail = response.json()["detail"]
+    assert "4 problem" in detail
+    for fragment in ("line 3", "NOPE", "line 4", "line 5", "future", "line 6"):
+        assert fragment in detail
+    assert client.get(f"/api/sales/{product_id}").json() == []
+
+
+def test_csv_record_cannot_take_stock_below_zero(client):
     product_id = make_product(client, code="WHI001", current_stock=10)
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\n"
-    client.post("/api/sales/upload", files={"file": ("sales.csv", csv, "text/csv")})
-    assert client.get(f"/api/products/{product_id}").json()["current_stock"] == -15
+    csv = "product_code,date,quantity\nWHI001,2024-01-01,6\nWHI001,2024-01-02,6\n"
+    response = upload_csv(client, csv, "record")
+    assert response.status_code == 400
+    assert "only 10 on hand" in response.json()["detail"]
+    assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 10
+    assert client.get(f"/api/sales/{product_id}").json() == []
+
+
+def test_csv_upload_needs_a_valid_mode(client):
+    make_product(client, code="WHI001")
+    csv = "product_code,date,quantity\nWHI001,2024-01-01,1\n"
+    assert client.post("/api/sales/upload", files={"file": ("s.csv", csv, "text/csv")}).status_code == 422
+    assert upload_csv(client, csv, "import").status_code == 422
 
 
 def test_csv_upload_requires_columns(client):
     csv = "code,day,qty\nWHI001,2024-01-01,25\n"
-    response = client.post("/api/sales/upload", files={"file": ("sales.csv", csv, "text/csv")})
+    response = upload_csv(client, csv, "backfill")
     assert response.status_code == 400
     assert "product_code" in response.json()["detail"]
 
 
 # --- Forecast -----------------------------------------------------------------
 
-def test_forecast_needs_ten_sales(client):
-    product_id = make_product(client)
-    add_daily_sales(client, product_id, [5] * 9)
-    response = client.get(f"/api/forecast/{product_id}")
-    assert response.status_code == 400
-
-
 def test_forecast_for_unknown_product_is_404(client):
     assert client.get("/api/forecast/999").status_code == 404
 
 
-def test_forecast_response_shape_and_history_based_metrics(client):
-    product_id = make_product(client, current_stock=10, unit_cost=100, holding_cost_percentage=0.2,
-                              ordering_cost=500, lead_time_days=7)
+def test_forecast_shape_with_a_forecast_driven_policy(client):
+    product_id = make_product(client, current_stock=10, lead_time_days=7)
     pattern = [8, 12, 10, 9, 11, 13, 7]
     add_daily_sales(client, product_id, pattern * 6)  # 42 days, mean 10
-    body = client.get(f"/api/forecast/{product_id}", params={"periods": 14}).json()
+    response = client.get(f"/api/forecast/{product_id}", params={"periods": 14})
+    assert response.status_code == 200
+    body = response.json()
+
+    assert body["stock_status"] == "reorder"
+    assert body["product"]["id"] == product_id
 
     forecast = body["forecast"]
     assert len(forecast["dates"]) == len(forecast["values"]) == len(forecast["confidence_intervals"]) == 14
+    assert forecast["dates"][0] == (shop_today() + timedelta(days=1)).isoformat()  # starts tomorrow
     assert set(forecast["arima_params"]) == {"p", "d", "q"}
 
-    metrics = body["metrics"]
-    assert metrics["avg_daily_demand"] == 10.0
-    assert metrics["annual_demand"] == 3650.0
-    assert metrics["eoq"] == 427.2  # sqrt(2 * 3650 * 500 / 20)
-    assert metrics["reorder_point"] == round(70 + metrics["safety_stock"], 2)
-    assert metrics["stock_status"] == "ต้องสั่งซื้อ"  # current behavior: Thai string from the API
+    policy = body["inventory_policy"]
+    assert policy["basis"] == "forecast"
+    assert policy["arima_params"] == forecast["arima_params"]
+    assert policy["planning_horizon_days"] == 30
+    assert policy["demand_through"] == last_complete_shop_day().isoformat()
+    for quantity in ("reorder_point", "safety_stock", "eoq"):
+        assert isinstance(policy[quantity], int)
+    assert policy["reorder_point"] >= policy["lead_time_demand"]
+
+
+def test_forecast_length_does_not_change_the_policy(client):
+    product_id = make_product(client)
+    add_daily_sales(client, product_id, [8, 12, 10, 9, 11, 13, 7] * 6)
+    short = client.get(f"/api/forecast/{product_id}", params={"periods": 7}).json()
+    long = client.get(f"/api/forecast/{product_id}", params={"periods": 90}).json()
+    assert len(long["forecast"]["values"]) == 90
+    assert short["inventory_policy"] == long["inventory_policy"]
+
+
+def test_forecast_falls_back_to_history_below_ten_sales(client):
+    product_id = make_product(client, current_stock=500)
+    add_daily_sales(client, product_id, [10] * 9)
+    response = client.get(f"/api/forecast/{product_id}")
+    assert response.status_code == 200
+    body = response.json()
+    assert body["forecast"] is None
+    assert body["stock_status"] == "healthy"
+    policy = body["inventory_policy"]
+    assert policy["basis"] == "history"
+    assert (policy["reorder_point"], policy["safety_stock"], policy["eoq"]) == (70, 0, 428)  # EOQ 427.2 rounded up
+    assert policy["arima_params"] is None
+
+
+def test_forecast_without_enough_sales_for_a_reorder_point(client):
+    product_id = make_product(client, current_stock=0)
+    add_daily_sales(client, product_id, [10])
+    body = client.get(f"/api/forecast/{product_id}").json()
+    assert body["inventory_policy"]["basis"] is None
+    assert body["inventory_policy"]["reorder_point"] is None
+    assert body["stock_status"] == "out_of_stock"
 
 
 # --- Dashboard & analytics ----------------------------------------------------
 
-def test_dashboard_lists_products_at_or_below_reorder_point(client):
+def test_dashboard_lists_out_of_stock_then_reorder_products(client):
     low = make_product(client, code="LOW", current_stock=5)
-    make_product(client, code="NOSALES", current_stock=0)  # current behavior: not flagged
-    add_daily_sales(client, low, [10] * 20)
+    make_product(client, code="NOSALES", current_stock=0)  # Out of Stock even without Sales
+    make_product(client, code="FULL", current_stock=1000)
+    add_daily_sales(client, low, [10] * 9)  # history basis: ROP 70, EOQ 428
     client.post("/api/transactions", json={"product_id": low, "transaction_type": "in", "quantity": 1})
 
     body = client.get("/api/dashboard").json()
-    assert body["total_products"] == 2
-    assert body["total_stock_value"] == 600  # 6 units * 100
+    assert body["total_products"] == 3
+    assert body["total_stock_value"] == 100600  # (6 + 1000) units * 100
     assert len(body["recent_transactions"]) == 1
-    assert body["low_stock_count"] == 1
-    flagged = body["low_stock_products"][0]
-    assert flagged["code"] == "LOW"
-    assert flagged["rop"] == 70  # truncated: 10/day * 7 days, std 0
-    assert flagged["eoq"] == 427  # truncated from 427.2
+    assert body["stock_status_counts"] == {"out_of_stock": 1, "reorder": 1, "healthy": 1}
+    assert [(p["code"], p["stock_status"]) for p in body["reorder_products"]] == [
+        ("NOSALES", "out_of_stock"), ("LOW", "reorder"),
+    ]
+    flagged = body["reorder_products"][1]
+    assert (flagged["reorder_point"], flagged["eoq"]) == (70, 428)
 
 
 def test_analytics_summaries(client):
     out = make_product(client, code="OUT", category="A", current_stock=0)
     low = make_product(client, code="LOW", category="A", current_stock=5)
     make_product(client, code="FULL", category="B", current_stock=1000)
-    add_daily_sales(client, low, [10] * 20)
+    add_daily_sales(client, low, [10] * 9)
     add_daily_sales(client, out, [1, 1])
 
     body = client.get("/api/analytics").json()
-    assert body["stock_health"] == {"healthy": 1, "low_stock": 1, "out_of_stock": 1}
-    assert sum(day["total_qty"] for day in body["sales_trends"]) == 202
-    assert body["top_products"][0] == {"name": "Test Product", "total_qty": 200}
+    assert body["stock_status_counts"] == {"healthy": 1, "reorder": 1, "out_of_stock": 1}
+    assert sum(day["total_qty"] for day in body["sales_trends"]) == 92
+    assert body["top_products"][0] == {"name": "Test Product", "total_qty": 90}
     assert {c["category"]: c["value"] for c in body["category_value"]} == {"A": 500, "B": 100000}
-    # current behavior: all-time sales value / current stock value = 20200 / 100500
-    assert body["turn_rate"] == 0.2
+
+
+def test_inventory_turnover_uses_the_last_365_shop_days(client):
+    product_id = make_product(client, current_stock=100, unit_cost=10)  # stock value 1000
+    add_daily_sales(client, product_id, [50])                          # 500 at cost, yesterday
+    old_day = shop_today() - timedelta(days=365)                        # one day outside the window
+    add_daily_sales(client, product_id, [10_000], end=old_day)
+    assert client.get("/api/analytics").json()["inventory_turnover"] == 0.5

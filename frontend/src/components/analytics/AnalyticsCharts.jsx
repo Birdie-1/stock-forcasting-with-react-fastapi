@@ -4,14 +4,8 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
-import { CHART_COLORS, TOOLTIP_STYLE } from '../../constants';
+import { CHART_COLORS, STOCK_STATUS, STOCK_STATUS_ORDER, TOOLTIP_STYLE } from '../../constants';
 import { formatBaht, formatShortDate } from '../../lib/format';
-
-const STOCK_HEALTH_SLICES = [
-  { key: 'healthy', name: 'ปกติ', color: '#10b981' },
-  { key: 'low_stock', name: 'ใกล้หมด', color: '#f59e0b' },
-  { key: 'out_of_stock', name: 'หมดสต๊อก', color: '#ef4444' },
-];
 
 const ChartFrame = ({ children }) => (
   <div className="h-[500px]">
@@ -75,9 +69,9 @@ export const CategoryValueChart = ({ data }) => (
   </ChartFrame>
 );
 
-export const StockHealthChart = ({ data }) => {
-  const slices = STOCK_HEALTH_SLICES
-    .map((slice) => ({ ...slice, value: data.stock_health[slice.key] }))
+export const StockStatusChart = ({ data }) => {
+  const slices = STOCK_STATUS_ORDER
+    .map((status) => ({ key: status, ...STOCK_STATUS[status], name: STOCK_STATUS[status].label, value: data.stock_status_counts[status] }))
     .filter((slice) => slice.value > 0);
 
   return (

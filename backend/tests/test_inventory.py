@@ -1,14 +1,28 @@
-"""Pins the current inventory math so the refactor can't silently change it."""
+"""Inventory math and the Inventory Policy (ADR 0001)."""
+from datetime import date, timedelta
+
 import pytest
 
-from db import connection
-from inventory import calculate_eoq, calculate_rop, calculate_safety_stock, get_product_demand_metrics
-from tests.conftest import add_daily_sales, make_product
+import inventory
+from forecasting import daily_demand
+from inventory import (
+    calculate_eoq, calculate_rop, calculate_safety_stock, compute_inventory_policy, planning_horizon, whole_units,
+)
 
+THROUGH = date(2024, 3, 31)
+PRODUCT = {"unit_cost": 100.0, "holding_cost_percentage": 0.2, "ordering_cost": 500.0, "lead_time_days": 7}
+
+
+def sales_ending(quantities, end=THROUGH):
+    start = end - timedelta(days=len(quantities) - 1)
+    return [{"sale_date": (start + timedelta(days=i)).isoformat(), "quantity": q} for i, q in enumerate(quantities)]
+
+
+# --- Formulas -------------------------------------------------------------------
 
 def test_eoq_classic_formula():
     # sqrt(2 * 3650 * 500 / 60) = 246.64
-    assert calculate_eoq(3650, 500, 60) == pytest.approx(246.64)
+    assert calculate_eoq(3650, 500, 60) == pytest.approx(246.64, abs=0.01)
 
 
 @pytest.mark.parametrize("annual_demand, holding_cost", [(0, 60), (3650, 0), (-1, 60)])
@@ -18,24 +32,86 @@ def test_eoq_is_zero_without_demand_or_holding_cost(annual_demand, holding_cost)
 
 def test_safety_stock_uses_95_percent_z_score_by_default():
     # 1.6449 * 2.0 * sqrt(9) = 9.87
-    assert calculate_safety_stock(2.0, 9) == pytest.approx(9.87)
+    assert calculate_safety_stock(2.0, 9) == pytest.approx(9.87, abs=0.01)
 
 
 def test_reorder_point_is_lead_time_demand_plus_safety_stock():
-    assert calculate_rop(10, 7, 9.87) == pytest.approx(79.87)
+    assert calculate_rop(70, 9.87) == pytest.approx(79.87)
 
 
-def test_demand_metrics_zero_fill_gaps_between_first_and_last_sale(client):
-    product_id = make_product(client)
-    add_daily_sales(client, product_id, [10, 0, 20])  # the 0 is inserted as a real row
-    with connection() as conn:
-        avg, std = get_product_demand_metrics(product_id, conn)
-    assert avg == pytest.approx(10.0)
-    assert std == pytest.approx(10.0)
+@pytest.mark.parametrize("quantity, expected", [(0, 0), (70.2, 71), (70.0000001, 70), (427.2, 428)])
+def test_whole_units_round_up(quantity, expected):
+    assert whole_units(quantity) == expected
 
 
-def test_demand_metrics_need_at_least_two_sales(client):
-    product_id = make_product(client)
-    add_daily_sales(client, product_id, [10])
-    with connection() as conn:
-        assert get_product_demand_metrics(product_id, conn) == (0.0, 0.0)
+@pytest.mark.parametrize("lead_time, horizon", [(7, 30), (30, 30), (45, 45)])
+def test_planning_horizon_is_lead_time_or_30_days(lead_time, horizon):
+    assert planning_horizon(lead_time) == horizon
+
+
+# --- Demand series ----------------------------------------------------------------
+
+def test_daily_demand_zero_fills_gaps_and_runs_to_the_given_day():
+    sales = [
+        {"sale_date": "2024-03-01", "quantity": 4},
+        {"sale_date": "2024-03-01", "quantity": 6},
+        {"sale_date": "2024-03-03", "quantity": 5},
+        {"sale_date": "2024-03-06", "quantity": 99},  # after `through`: left out
+    ]
+    series = daily_demand(sales, date(2024, 3, 5))
+    assert series.tolist() == [10, 0, 5, 0, 0]
+    assert str(series.index[-1].date()) == "2024-03-05"
+
+
+def test_daily_demand_is_empty_without_sales():
+    assert daily_demand([], THROUGH).empty
+
+
+# --- Inventory Policy ---------------------------------------------------------------
+
+def test_history_basis_below_ten_sales():
+    policy = compute_inventory_policy(PRODUCT, sales_ending([10, 20]), THROUGH)
+    assert policy.basis == "history"
+    assert policy.avg_daily_demand == 15
+    # SS = 1.645 * 7.07 * sqrt(7) = 30.77; ROP = 105 + 30.77; EOQ = sqrt(2 * 5475 * 500 / 20) = 523.2
+    assert (policy.safety_stock, policy.reorder_point, policy.eoq) == (31, 136, 524)
+    assert policy.arima_order is None
+    assert policy.last_sale_date == THROUGH.isoformat()
+
+
+def test_history_basis_counts_days_since_the_last_sale_as_zero_demand():
+    sales = sales_ending([10] * 5, end=THROUGH - timedelta(days=5))
+    policy = compute_inventory_policy(PRODUCT, sales, THROUGH)
+    assert policy.avg_daily_demand == 5  # 50 units over 10 Shop Days
+
+
+def test_no_policy_below_two_sales():
+    policy = compute_inventory_policy(PRODUCT, sales_ending([10]), THROUGH)
+    assert policy.basis is None
+    assert (policy.reorder_point, policy.safety_stock, policy.eoq) == (None, None, None)
+
+
+def test_forecast_basis_from_ten_sales():
+    pattern = [8, 12, 10, 9, 11, 13, 7]
+    policy = compute_inventory_policy(PRODUCT, sales_ending(pattern * 6), THROUGH)
+    assert policy.basis == "forecast"
+    assert policy.arima_order is not None
+    assert policy.planning_horizon_days == 30
+    assert all(isinstance(q, int) for q in (policy.reorder_point, policy.safety_stock, policy.eoq))
+    assert policy.reorder_point == whole_units(policy.lead_time_demand + calculate_safety_stock(policy.demand_std, 7))
+    assert policy.annual_demand == pytest.approx(policy.avg_daily_demand * 365)
+    assert 5 < policy.avg_daily_demand < 15
+
+
+def test_falls_back_to_history_when_every_arima_fit_fails(monkeypatch):
+    monkeypatch.setattr(inventory, "fit_best_arima", lambda series: None)
+    policy = compute_inventory_policy(PRODUCT, sales_ending([10] * 12), THROUGH)
+    assert policy.basis == "history"
+    assert (policy.reorder_point, policy.eoq) == (70, 428)
+
+
+def test_policy_ignores_how_far_ahead_the_user_looks():
+    """The Planning Horizon depends only on the lead time."""
+    long_lead = {**PRODUCT, "lead_time_days": 45}
+    policy = compute_inventory_policy(long_lead, sales_ending([10, 12]), THROUGH)
+    assert policy.planning_horizon_days == 45
