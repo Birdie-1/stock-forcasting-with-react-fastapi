@@ -2,6 +2,10 @@
 
 [![CI](https://github.com/Birdie-1/stock-forcasting-with-react-fastapi/actions/workflows/ci.yml/badge.svg)](https://github.com/Birdie-1/stock-forcasting-with-react-fastapi/actions/workflows/ci.yml)
 
+**Live demo: [stock-forcasting-with-react-fastapi-eight.vercel.app](https://stock-forcasting-with-react-fastapi-eight.vercel.app)** · API docs: [Swagger UI](https://stock-forecasting-api-z8z8.onrender.com/docs)
+
+> The API runs on Render's free plan and sleeps after 15 minutes without traffic, so the first visit can take about a minute while it wakes up. The demo data is regenerated on every start (sales end yesterday), so feel free to add products, record transactions or upload CSVs.
+
 ![Dashboard: products that need reordering, with Reorder Point and recommended order quantity](docs/screenshots/dashboard.png)
 
 A full-stack inventory system for a small liquor shop. It records stock movements and sales, forecasts each product's daily demand with ARIMA, and tells the owner **when to reorder (Reorder Point)** and **how much to order (EOQ)** so they neither run out nor tie up cash in excess stock.
@@ -122,6 +126,8 @@ All routes are under `/api`. Full interactive docs at `/docs`.
 ## Deployment
 
 The backend ships as a Docker image ([`backend/Dockerfile`](backend/Dockerfile)), since statsmodels and SciPy need a full Python environment. With `SEED_DEMO_DATA=1` (set in the image) the API fills an empty database with mock data on startup, so every deploy or restart of the free-tier demo comes up with fresh data that ends yesterday. The image build also precomputes that data's Inventory Policies and Forecasts (`scripts/demo_policies.py`), so a cold start on the 0.15-CPU free instance answers in about 25 s instead of spending minutes on ARIMA.
+
+The live demo runs exactly this setup: [frontend on Vercel](https://stock-forcasting-with-react-fastapi-eight.vercel.app), [API on Render](https://stock-forecasting-api-z8z8.onrender.com/docs). Both redeploy automatically on every push to `main`.
 
 1. **Backend on Render**: New → Blueprint → pick this repo. [`render.yaml`](render.yaml) defines the service.
 2. **Frontend on Vercel**: import the repo, set *Root Directory* to `frontend`, and set the environment variable `VITE_API_URL` to the Render URL. [`frontend/vercel.json`](frontend/vercel.json) rewrites all paths to `index.html` for client-side routing.
