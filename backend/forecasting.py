@@ -11,6 +11,11 @@ from statsmodels.tsa.stattools import adfuller
 
 MIN_SALES_FOR_FORECAST = 10
 STATIONARITY_P_VALUE = 0.05
+# A fit is only usable if its Forecast stays finite and below this multiple of the highest
+# daily Demand ever seen, over this many days. Beyond that it is a numerically broken fit
+# (seen on x86: a lowest-AIC model whose Forecast exploded and whose intervals were NaN).
+MAX_FORECAST_MULTIPLE = 5
+USABILITY_CHECK_DAYS = 365
 
 
 def daily_demand(sales: list[dict], through: date) -> pd.Series:
@@ -65,7 +70,7 @@ def forecast_dates(through: date, days: int) -> list[str]:
 
 
 def fit_best_arima(series: pd.Series, max_p=3, max_d=2, max_q=3) -> FittedModel | None:
-    """Grid-search (p, d, q) by AIC. None when every fit fails.
+    """Grid-search (p, d, q) and return the usable fit with the lowest AIC. None when there is none.
 
     The ADF test decides whether the series needs differencing: a stationary
     series only tries d=0, otherwise d ranges over 1..max_d.
@@ -73,15 +78,33 @@ def fit_best_arima(series: pd.Series, max_p=3, max_d=2, max_q=3) -> FittedModel 
     values = np.asarray(series, dtype=float)
     d_range = range(0, 1) if _is_stationary(values) else range(1, max_d + 1)
 
-    best: FittedModel | None = None
+    candidates = []
     for order in itertools.product(range(max_p + 1), d_range, range(max_q + 1)):
         p, _, q = order
         if p == 0 and q == 0:
             continue
         result = fit_arima(values, order)
-        if result is not None and (best is None or result.aic < best.result.aic):
-            best = FittedModel(order, result)
-    return best
+        if result is not None:
+            candidates.append(FittedModel(order, result))
+
+    for model in sorted(candidates, key=lambda m: m.result.aic):
+        if is_usable(model, values):
+            return model
+    return None
+
+
+def is_usable(model: FittedModel, history: np.ndarray, days: int = USABILITY_CHECK_DAYS) -> bool:
+    """True when the model's Forecast and intervals are finite and the Forecast stays plausible."""
+    if not np.isfinite(model.residual_std):
+        return False
+    try:
+        values, intervals = model.forecast(days)
+    except Exception:
+        return False
+    if not (np.all(np.isfinite(values)) and np.all(np.isfinite(intervals))):
+        return False
+    ceiling = MAX_FORECAST_MULTIPLE * max(float(np.max(history)) if len(history) else 0.0, 1.0)
+    return float(np.max(values)) <= ceiling
 
 
 def fit_arima(series, order: tuple[int, int, int]):
