@@ -25,8 +25,8 @@ from pathlib import Path
 
 import db
 from forecasting import daily_demand
-from inventory import InventoryPolicy
-from policies import POLICY_FIELDS, get_inventory_policy, save_policy
+from inventory import FORECAST_CACHE_DAYS, InventoryPolicy
+from policies import POLICY_FIELDS, cached_forecast, get_inventory_policy, save_policy
 from shopday import last_complete_shop_day
 
 DEFAULT_PATH = Path(__file__).resolve().parent.parent / "demo_policies.json"
@@ -67,6 +67,7 @@ def export_policies(conn: sqlite3.Connection) -> dict:
             "fingerprint": fingerprint(conn, product, through),
             "days_since_last_sale": (through - date.fromisoformat(last_sale)).days if last_sale else None,
             "arima_order": list(policy.arima_order) if policy.arima_order else None,
+            "forecast": cached_forecast(conn, product["id"], policy.demand_through, FORECAST_CACHE_DAYS),
             "policy": values,
         }
     return exported
@@ -91,6 +92,7 @@ def load_policies(conn: sqlite3.Connection, path: Path | None = None) -> int:
             demand_through=through.isoformat(),
             last_sale_date=(through - timedelta(days=days)).isoformat() if days is not None else None,
             arima_order=tuple(entry["arima_order"]) if entry["arima_order"] else None,
+            forecast=tuple(entry["forecast"]) if entry.get("forecast") else None,
         )
         save_policy(conn, product["id"], policy)
         loaded += 1

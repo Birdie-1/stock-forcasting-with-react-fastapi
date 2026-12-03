@@ -120,3 +120,24 @@ def test_startup_runs_the_warm_up_in_the_background(tmp_path, monkeypatch):
     with TestClient(app):
         pass
     assert len(stops) == 1 and stops[0].is_set()  # ran, and was told to stop at shutdown
+
+
+def test_forecast_is_served_from_the_cache_and_matches_a_refit(client, monkeypatch):
+    import routes.forecast
+
+    product_id = make_product(client)
+    add_daily_sales(client, product_id, [8, 12, 10, 9, 11, 13, 7] * 6)
+    client.get(f"/api/forecast/{product_id}")  # computes the policy and stores its Forecast
+
+    with monkeypatch.context() as patch:
+        patch.setattr(routes.forecast, "fit_arima", lambda *args: pytest.fail("refit"))
+        cached = client.get(f"/api/forecast/{product_id}", params={"periods": 365}).json()["forecast"]
+    assert len(cached["values"]) == 365
+
+    with connection() as conn:  # without the stored Forecast the route refits the same order
+        conn.execute("DELETE FROM policy_forecasts")
+        conn.commit()
+    refit = client.get(f"/api/forecast/{product_id}", params={"periods": 30}).json()["forecast"]
+    assert refit["values"] == pytest.approx(cached["values"][:30])
+    flat = lambda intervals: [bound for pair in intervals for bound in pair]  # noqa: E731
+    assert flat(refit["confidence_intervals"]) == pytest.approx(flat(cached["confidence_intervals"][:30]))

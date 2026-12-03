@@ -7,6 +7,7 @@ in the inventory_policies table and reused until it goes stale:
 - a new Shop Day starts (the series always runs to yesterday).
 A stale policy is recomputed on the next read. warm_up() fills the cache at startup.
 """
+import json
 import logging
 import sqlite3
 import threading
@@ -31,7 +32,7 @@ POLICY_INPUTS = {"unit_cost", "ordering_cost", "holding_cost_percentage", "lead_
 # the same Product twice. Cache hits don't take the lock.
 _compute_lock = threading.Lock()
 
-POLICY_FIELDS = [f.name for f in fields(InventoryPolicy) if f.name != "arima_order"]
+POLICY_FIELDS = [f.name for f in fields(InventoryPolicy) if f.name not in ("arima_order", "forecast")]
 
 
 def stock_status(on_hand: int, reorder_point: int | None) -> str:
@@ -159,3 +160,25 @@ def save_policy(conn, product_id: int, policy: InventoryPolicy) -> None:
         f"VALUES ({placeholders}, CURRENT_TIMESTAMP)",
         list(values.values()),
     )
+    conn.execute("DELETE FROM policy_forecasts WHERE product_id = ?", (product_id,))
+    if policy.forecast is not None:
+        values, intervals = policy.forecast
+        conn.execute(
+            "INSERT INTO policy_forecasts (product_id, demand_through, forecast_values, forecast_intervals) "
+            "VALUES (?, ?, ?, ?)",
+            (product_id, policy.demand_through, json.dumps(values), json.dumps(intervals)),
+        )
+
+
+def cached_forecast(conn, product_id: int, demand_through: str, days: int):
+    """The first `days` of the Forecast stored with the policy, as (values, intervals), or None."""
+    row = conn.execute(
+        "SELECT forecast_values, forecast_intervals FROM policy_forecasts WHERE product_id = ? AND demand_through = ?",
+        (product_id, demand_through),
+    ).fetchone()
+    if row is None:
+        return None
+    values = json.loads(row["forecast_values"])
+    if len(values) < days:
+        return None
+    return values[:days], json.loads(row["forecast_intervals"])[:days]

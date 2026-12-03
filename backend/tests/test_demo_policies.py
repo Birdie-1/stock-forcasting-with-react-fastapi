@@ -54,6 +54,11 @@ def test_same_sales_on_later_dates_reuse_the_policy(client, tmp_path, monkeypatc
     assert loaded["last_sale_date"] == fresh.last_sale_date
     assert loaded["basis"] == "forecast"
 
+    import routes.forecast  # the Forecast chart comes along too: no refit on a 0.15 CPU instance
+    monkeypatch.setattr(routes.forecast, "fit_arima", lambda *args: None)
+    forecast = client.get(f"/api/forecast/{product_id}", params={"periods": 90}).json()["forecast"]
+    assert len(forecast["values"]) == 90
+
 
 def test_loaded_policies_are_served_without_recomputing(client, tmp_path, monkeypatch):
     ids = [make_product(client, code=f"P{i}") for i in range(2)]

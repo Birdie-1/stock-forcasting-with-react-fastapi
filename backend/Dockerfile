@@ -1,8 +1,13 @@
 FROM python:3.12-slim
 
+# One BLAS thread: on a fractional CPU (0.15 on Render's free plan) numpy's thread pool
+# fights the CPU quota and one ARIMA fit took ~7x longer than single-threaded.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    OMP_NUM_THREADS=1 \
+    OPENBLAS_NUM_THREADS=1 \
+    MKL_NUM_THREADS=1
 
 WORKDIR /app
 

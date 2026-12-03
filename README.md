@@ -121,7 +121,7 @@ All routes are under `/api`. Full interactive docs at `/docs`.
 
 ## Deployment
 
-The backend ships as a Docker image ([`backend/Dockerfile`](backend/Dockerfile)), since statsmodels and SciPy need a full Python environment. With `SEED_DEMO_DATA=1` (set in the image) the API fills an empty database with mock data on startup, so every deploy or restart of the free-tier demo comes up with fresh data that ends yesterday.
+The backend ships as a Docker image ([`backend/Dockerfile`](backend/Dockerfile)), since statsmodels and SciPy need a full Python environment. With `SEED_DEMO_DATA=1` (set in the image) the API fills an empty database with mock data on startup, so every deploy or restart of the free-tier demo comes up with fresh data that ends yesterday. The image build also precomputes that data's Inventory Policies and Forecasts (`scripts/demo_policies.py`), so a cold start on the 0.15-CPU free instance answers in about 25 s instead of spending minutes on ARIMA.
 
 1. **Backend on Render**: New → Blueprint → pick this repo. [`render.yaml`](render.yaml) defines the service.
 2. **Frontend on Vercel**: import the repo, set *Root Directory* to `frontend`, and set the environment variable `VITE_API_URL` to the Render URL. [`frontend/vercel.json`](frontend/vercel.json) rewrites all paths to `index.html` for client-side routing.

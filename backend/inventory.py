@@ -6,7 +6,7 @@ and EOQ's annual Demand is the mean daily Forecast over the Planning Horizon.
 Without a Forecast the policy falls back to plain averages of past Sales.
 """
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import date
 
 import numpy as np
@@ -18,6 +18,7 @@ DAYS_PER_YEAR = 365
 DEFAULT_SERVICE_LEVEL = 0.95
 MIN_PLANNING_HORIZON_DAYS = 30
 MIN_SALES_FOR_POLICY = 2
+FORECAST_CACHE_DAYS = 365  # the longest Forecast /api/forecast serves; kept with the policy
 
 BASIS_FORECAST = "forecast"
 BASIS_HISTORY = "history"
@@ -70,9 +71,13 @@ class InventoryPolicy:
     safety_stock: int | None
     eoq: int | None
     arima_order: tuple[int, int, int] | None = None
+    # The fitted model's Forecast from tomorrow, (values, 95% intervals), FORECAST_CACHE_DAYS long.
+    # Kept so the Forecast chart never refits; not part of the policy itself.
+    forecast: tuple[list[float], list[list[float]]] | None = field(default=None, repr=False, compare=False)
 
     def to_api(self) -> dict:
         body = asdict(self)
+        body.pop("forecast")
         order = body.pop("arima_order")
         body["arima_params"] = dict(zip("pdq", order)) if order else None
         return body
@@ -92,7 +97,7 @@ def compute_inventory_policy(product: dict, sales: list[dict], through: date) ->
     }
     holding_cost = product["unit_cost"] * product["holding_cost_percentage"]
 
-    def build(basis, daily_mean, daily_std, lead_time_demand, order=None):
+    def build(basis, daily_mean, daily_std, lead_time_demand, order=None, forecast=None):
         annual_demand = daily_mean * DAYS_PER_YEAR
         safety_stock = calculate_safety_stock(daily_std, lead_time)
         return InventoryPolicy(
@@ -105,15 +110,17 @@ def compute_inventory_policy(product: dict, sales: list[dict], through: date) ->
             reorder_point=whole_units(calculate_rop(lead_time_demand, safety_stock)),
             eoq=whole_units(calculate_eoq(annual_demand, product["ordering_cost"], holding_cost)),
             arima_order=order,
+            forecast=forecast,
             **common,
         )
 
     if len(sales_used) >= MIN_SALES_FOR_FORECAST:
         model = fit_best_arima(series)
         if model is not None:
-            values, _ = model.forecast(horizon)
-            return build(BASIS_FORECAST, float(np.mean(values)), model.residual_std,
-                         float(np.sum(values[:lead_time])), model.order)
+            values, intervals = model.forecast(max(horizon, FORECAST_CACHE_DAYS))
+            planned = values[:horizon]
+            return build(BASIS_FORECAST, float(np.mean(planned)), model.residual_std,
+                         float(np.sum(planned[:lead_time])), model.order, (values, intervals))
 
     if len(sales_used) >= MIN_SALES_FOR_POLICY:
         daily_mean = float(series.mean())
