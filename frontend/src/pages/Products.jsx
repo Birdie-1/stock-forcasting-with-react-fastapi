@@ -7,18 +7,10 @@ import ProductModal from '../components/ProductModal';
 import { ConfirmationModal } from '../components/ui/ConfirmationModal';
 import { TableSkeleton } from '../components/ui/Skeleton';
 import { EmptyState } from '../components/ui/EmptyState';
+import { StockStatusBadge } from '../components/ui/StockStatusBadge';
 
 const SEARCH_DEBOUNCE_MS = 500;
-const NEARLY_OUT_THRESHOLD = 10;
 const HEADER_CELL = 'py-4 px-6 text-sm font-semibold text-gray-700';
-
-const StockBadge = ({ stock }) => {
-  const [label, colors] =
-    stock === 0 ? ['หมดสต๊อก', 'bg-red-100 text-red-700']
-      : stock < NEARLY_OUT_THRESHOLD ? ['ใกล้หมด', 'bg-amber-100 text-amber-700']
-        : ['ปกติ', 'bg-green-100 text-green-700'];
-  return <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${colors}`}>{label}</span>;
-};
 
 const ProductRow = ({ product, onEdit, onDelete }) => (
   <tr className="hover:bg-gray-50 transition-colors">
@@ -32,7 +24,7 @@ const ProductRow = ({ product, onEdit, onDelete }) => (
     <td className="py-4 px-6 text-right">
       <div className="flex flex-col items-end gap-1">
         <span className="text-sm font-bold text-gray-900 font-mono">{product.current_stock.toLocaleString()}</span>
-        <StockBadge stock={product.current_stock} />
+        <StockStatusBadge status={product.stock_status} />
       </div>
     </td>
     <td className="py-4 px-6 text-right text-sm text-gray-600 font-mono">{formatBaht(product.unit_cost)}</td>

@@ -26,10 +26,11 @@ export const sendJson = (endpoint, method, body) =>
     body: JSON.stringify(body),
   });
 
-/** Upload a file as multipart form data. Throws on failure without showing a toast. */
-export const uploadFile = async (endpoint, file) => {
+/** Upload a file (plus any extra form fields) as multipart form data. Throws on failure without showing a toast. */
+export const uploadFile = async (endpoint, file, fields = {}) => {
   const formData = new FormData();
   formData.append('file', file);
+  for (const [name, value] of Object.entries(fields)) formData.append(name, value);
   const response = await fetch(`${API_URL}${endpoint}`, { method: 'POST', body: formData });
   if (!response.ok) throw await readError(response, 'Upload failed');
   return response.json();

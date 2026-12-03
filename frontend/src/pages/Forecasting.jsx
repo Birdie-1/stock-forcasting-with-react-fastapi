@@ -47,19 +47,21 @@ const Forecasting = () => {
 
   const chartData = useMemo(() => {
     const history = historySeries(dailySales, settings.historyRangeDays, settings.granularity);
-    const forecast = forecastData ? forecastSeries(forecastData.forecast, settings.granularity) : [];
+    const forecast = forecastData?.forecast ? forecastSeries(forecastData.forecast, settings.granularity) : [];
     return combineSeries(history, forecast);
   }, [dailySales, forecastData, settings.historyRangeDays, settings.granularity]);
 
   const costCurveData = useMemo(
-    () => (forecastData ? costCurve(forecastData.metrics, forecastData.product) : []),
+    () => (forecastData ? costCurve(forecastData.inventory_policy, forecastData.product) : []),
     [forecastData],
   );
 
   const sawtoothData = useMemo(
-    () => (forecastData ? sawtoothSeries(forecastData.metrics, forecastData.product) : []),
+    () => (forecastData ? sawtoothSeries(forecastData.inventory_policy, forecastData.product) : []),
     [forecastData],
   );
+
+  const policy = forecastData?.inventory_policy;
 
   return (
     <div className="space-y-6 animate-in fade-in duration-500 pb-10">
@@ -75,20 +77,23 @@ const Forecasting = () => {
 
       {forecastData && (
         <div className="space-y-6 animate-in slide-in-from-bottom-5 duration-500">
-          <InventoryPolicyCards metrics={forecastData.metrics} unit={forecastData.product.unit} />
+          <InventoryPolicyCards
+            policy={policy}
+            status={forecastData.stock_status}
+            currentStock={forecastData.product.current_stock}
+            unit={forecastData.product.unit}
+          />
 
-          <ForecastChart data={chartData} arimaOrder={forecastData.forecast.arima_params} />
+          <ForecastChart data={chartData} arimaOrder={forecastData.forecast?.arima_params ?? null} />
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <CostCurveChart data={costCurveData} eoq={forecastData.metrics.eoq} />
-            <SawtoothChart
-              data={sawtoothData}
-              safetyStock={forecastData.metrics.safety_stock}
-              reorderPoint={forecastData.metrics.reorder_point}
-            />
-          </div>
+          {costCurveData.length > 0 && sawtoothData.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <CostCurveChart data={costCurveData} eoq={policy.eoq} />
+              <SawtoothChart data={sawtoothData} safetyStock={policy.safety_stock} reorderPoint={policy.reorder_point} />
+            </div>
+          )}
 
-          <DemandStats metrics={forecastData.metrics} unit={forecastData.product.unit} />
+          <DemandStats policy={policy} unit={forecastData.product.unit} />
         </div>
       )}
     </div>

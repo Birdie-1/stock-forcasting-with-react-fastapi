@@ -121,6 +121,10 @@ describe('costCurve', () => {
     expect(eoqPoint).toMatchObject({ qty: 100, holding: 500, ordering: 500, total: 1000 });
   });
 
+  it('is empty without an EOQ', () => {
+    expect(costCurve({ eoq: null, annual_demand: 0 }, product)).toEqual([]);
+  });
+
   it('has its lowest total cost at the EOQ', () => {
     const points = costCurve(metrics, product);
     const cheapest = points.reduce((min, p) => (p.total < min.total ? p : min));
@@ -148,5 +152,22 @@ describe('sawtoothSeries', () => {
   it('caps the simulation at 365 days', () => {
     const points = sawtoothSeries({ ...metrics, avg_daily_demand: 0.01 }, product);
     expect(points.at(-1).day).toBe(365);
+  });
+
+  it('keeps refilling when the Reorder Point is above EOQ + Safety Stock', () => {
+    // Lead-time demand (14 days x 10 = 140) exceeds EOQ (100): two orders are out at once.
+    const policy = { eoq: 100, safety_stock: 20, reorder_point: 160, avg_daily_demand: 10 };
+    const points = sawtoothSeries(policy, { lead_time_days: 14 });
+    const afterFirstDelivery = points.filter((p) => p.day >= 15);
+    expect(Math.min(...afterFirstDelivery.map((p) => p.stock))).toBeGreaterThanOrEqual(20); // never below Safety Stock
+    const deliveries = points.filter((p, i) => i > 0 && p.day === points[i - 1].day);
+    expect(deliveries.length).toBeGreaterThanOrEqual(5);
+    expect(points[0].stock).toBe(160); // starts at the Reorder Point, the higher of the two
+  });
+
+  it('is empty without a positive EOQ, demand, or Reorder Point', () => {
+    expect(sawtoothSeries({ ...metrics, eoq: 0 }, product)).toEqual([]);
+    expect(sawtoothSeries({ ...metrics, avg_daily_demand: 0 }, product)).toEqual([]);
+    expect(sawtoothSeries({ ...metrics, reorder_point: null }, product)).toEqual([]);
   });
 });

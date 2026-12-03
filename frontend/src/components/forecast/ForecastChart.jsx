@@ -13,17 +13,20 @@ const TOOLTIP_STYLE = {
   fontWeight: '500',
 };
 
-/** Actual sales (left) running into the forecast and its confidence band (right). */
+const Subtitle = ({ arimaOrder }) => (
+  arimaOrder ? (
+    <p className="text-sm font-medium text-gray-800">
+      ARIMA({arimaOrder.p}, {arimaOrder.d}, {arimaOrder.q}) ·
+      <span className="ml-1 text-gray-500 font-normal">แถบสีเทาแสดงช่วงความเชื่อมั่น (Confidence Interval) ของการพยากรณ์</span>
+    </p>
+  ) : (
+    <p className="text-sm text-gray-500">ยอดขายยังไม่พอสำหรับการพยากรณ์ (ต้องมีอย่างน้อย 10 รายการ) จึงแสดงเฉพาะยอดขายจริง</p>
+  )
+);
+
+/** Actual sales (left) running into the forecast and its confidence band (right). arimaOrder is null without a forecast. */
 export const ForecastChart = ({ data, arimaOrder }) => (
-  <Card
-    title="กราฟการพยากรณ์จริง vs คาดการณ์"
-    subtitle={(
-      <p className="text-sm font-medium text-gray-800">
-        ARIMA({arimaOrder.p}, {arimaOrder.d}, {arimaOrder.q}) ·
-        <span className="ml-1 text-gray-500 font-normal">แถบสีเทาแสดงช่วงความเชื่อมั่น (Confidence Interval) ของการพยากรณ์</span>
-      </p>
-    )}
-  >
+  <Card title="กราฟการพยากรณ์จริง vs คาดการณ์" subtitle={<Subtitle arimaOrder={arimaOrder} />}>
     <div className="w-full h-[400px]">
       <ResponsiveContainer width="100%" height="100%">
         <ComposedChart data={data}>

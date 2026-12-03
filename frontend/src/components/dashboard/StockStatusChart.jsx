@@ -1,16 +1,13 @@
 import React from 'react';
 import { Package, PieChart as PieIcon } from 'lucide-react';
 import { Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
+import { STOCK_STATUS, STOCK_STATUS_ORDER } from '../../constants';
 
-const HEALTHY_COLOR = '#10B981'; // emerald-500
-const REORDER_COLOR = '#EF4444'; // red-500
-
-/** Donut of products that are fine vs. need reordering. */
-export const StockStatusChart = ({ totalProducts, reorderCount }) => {
-  const slices = [
-    { name: 'ปกติ', value: totalProducts - reorderCount, color: HEALTHY_COLOR },
-    { name: 'ต้องสั่งซื้อ', value: reorderCount, color: REORDER_COLOR },
-  ];
+/** Donut of products by Stock Status. */
+export const StockStatusChart = ({ counts }) => {
+  const slices = STOCK_STATUS_ORDER
+    .map((status) => ({ status, name: STOCK_STATUS[status].label, value: counts?.[status] || 0 }))
+    .filter((slice) => slice.value > 0);
 
   return (
     <div className="bg-white rounded-xl shadow-sm border border-gray-200 p-6 flex flex-col">
@@ -19,11 +16,11 @@ export const StockStatusChart = ({ totalProducts, reorderCount }) => {
         สถานะสินค้า
       </h3>
       <div className="flex-1 min-h-[300px] flex items-center justify-center">
-        {totalProducts > 0 ? (
+        {slices.length > 0 ? (
           <ResponsiveContainer width="100%" height={300}>
             <PieChart>
               <Pie data={slices} cx="50%" cy="50%" innerRadius={60} outerRadius={100} paddingAngle={5} dataKey="value">
-                {slices.map((slice) => <Cell key={slice.name} fill={slice.color} strokeWidth={0} />)}
+                {slices.map((slice) => <Cell key={slice.status} fill={STOCK_STATUS[slice.status].color} strokeWidth={0} />)}
               </Pie>
               <Tooltip contentStyle={{ borderRadius: '0.5rem', border: 'none', boxShadow: '0 4px 6px -1px rgb(0 0 0 / 0.1)' }} />
               <Legend verticalAlign="bottom" height={36} />

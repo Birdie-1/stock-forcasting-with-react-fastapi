@@ -1,6 +1,8 @@
-"""ARIMA demand forecasting."""
+"""ARIMA demand forecasting over a daily Demand series."""
 import itertools
 import warnings
+from dataclasses import dataclass
+from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
@@ -8,63 +10,96 @@ from statsmodels.tsa.arima.model import ARIMA
 from statsmodels.tsa.stattools import adfuller
 
 MIN_SALES_FOR_FORECAST = 10
-FALLBACK_ARIMA_ORDER = (1, 1, 1)
 STATIONARITY_P_VALUE = 0.05
 
 
-def to_daily_series(sales: list[dict]) -> pd.Series:
-    """Total quantity per day from the first to the last Sale; days without Sales are 0."""
+def daily_demand(sales: list[dict], through: date) -> pd.Series:
+    """Demand per Shop Day from the first Sale through `through`, oldest first.
+
+    Shop Days without Sales count as zero Demand, including the days between the
+    last Sale and `through`. Sales dated after `through` are left out.
+    """
+    if not sales:
+        return pd.Series(dtype=float)
     df = pd.DataFrame(sales)
     df["sale_date"] = pd.to_datetime(df["sale_date"])
-    return df.resample("D", on="sale_date")["quantity"].sum()
+    df = df[df["sale_date"] <= pd.Timestamp(through)]
+    if df.empty:
+        return pd.Series(dtype=float)
+    totals = df.groupby("sale_date")["quantity"].sum()
+    days = pd.date_range(totals.index.min(), pd.Timestamp(through), freq="D")
+    return totals.reindex(days, fill_value=0).astype(float)
 
 
-def find_best_arima_params(data, max_p=3, max_d=2, max_q=3) -> tuple[int, int, int]:
-    """Grid-search (p, d, q) and return the order with the lowest AIC.
+@dataclass
+class FittedModel:
+    order: tuple[int, int, int]
+    result: object  # statsmodels ARIMAResults
+
+    @property
+    def residual_std(self) -> float:
+        """Standard deviation of the one-step forecast errors, i.e. the model's daily forecast error.
+
+        The first `d` residuals are skipped: before the differencing has history
+        to work with they are just the raw starting values.
+        """
+        residuals = np.asarray(self.result.resid)[self.order[1]:]
+        return float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
+
+    def forecast(self, days: int) -> tuple[list[float], list[list[float]]]:
+        """Forecast `days` Shop Days starting tomorrow, with 95% confidence intervals.
+
+        The series ends yesterday, so step 1 is today and is skipped.
+        Forecast Demand can't be negative; the interval bounds are left as fitted.
+        """
+        prediction = self.result.get_forecast(steps=days + 1)
+        values = np.maximum(np.asarray(prediction.predicted_mean)[1:], 0)
+        intervals = np.asarray(prediction.conf_int())[1:]
+        return values.tolist(), intervals.tolist()
+
+
+def forecast_dates(through: date, days: int) -> list[str]:
+    """The Shop Days `FittedModel.forecast` covers when the series ends on `through` (yesterday):
+    today is skipped, so the first date is `through` + 2 days, i.e. tomorrow."""
+    return [(through + timedelta(days=i + 2)).isoformat() for i in range(days)]
+
+
+def fit_best_arima(series: pd.Series, max_p=3, max_d=2, max_q=3) -> FittedModel | None:
+    """Grid-search (p, d, q) by AIC. None when every fit fails.
 
     The ADF test decides whether the series needs differencing: a stationary
     series only tries d=0, otherwise d ranges over 1..max_d.
     """
-    is_stationary = adfuller(data)[1] < STATIONARITY_P_VALUE
-    d_range = range(0, 1) if is_stationary else range(1, max_d + 1)
+    values = np.asarray(series, dtype=float)
+    d_range = range(0, 1) if _is_stationary(values) else range(1, max_d + 1)
 
-    best_aic = np.inf
-    best_order = None
+    best: FittedModel | None = None
     for order in itertools.product(range(max_p + 1), d_range, range(max_q + 1)):
         p, _, q = order
         if p == 0 and q == 0:
             continue
-        try:
-            aic = _fit(data, order).aic
-        except Exception:
-            continue
-        if aic < best_aic:
-            best_aic, best_order = aic, order
-
-    return best_order or FALLBACK_ARIMA_ORDER
+        result = fit_arima(values, order)
+        if result is not None and (best is None or result.aic < best.result.aic):
+            best = FittedModel(order, result)
+    return best
 
 
-def forecast_demand(sales: list[dict], periods: int = 30):
-    """Forecast daily demand for the next `periods` days.
-
-    Returns (values, confidence_intervals, arima_order), or (None, None, None)
-    when there are too few Sales to fit a model.
-    """
-    if len(sales) < MIN_SALES_FOR_FORECAST:
-        return None, None, None
-
-    daily_sales = to_daily_series(sales)
-    order = find_best_arima_params(daily_sales.values)
-    fitted = _fit(daily_sales, order)
-
-    values = np.maximum(fitted.forecast(steps=periods), 0)  # demand can't be negative
-    confidence_intervals = fitted.get_forecast(steps=periods).conf_int()
-
-    return values.tolist(), confidence_intervals.values.tolist(), order
+def fit_arima(series, order: tuple[int, int, int]):
+    """Fit one ARIMA order. None if it fails or produces non-finite numbers."""
+    try:
+        # statsmodels warns loudly about convergence on short or noisy series.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            result = ARIMA(np.asarray(series, dtype=float), order=order).fit()
+    except Exception:
+        return None
+    if not np.isfinite(result.aic):
+        return None
+    return result
 
 
-def _fit(data, order):
-    # statsmodels warns loudly about convergence on short or noisy series.
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        return ARIMA(data, order=order).fit()
+def _is_stationary(values: np.ndarray) -> bool:
+    try:
+        return adfuller(values)[1] < STATIONARITY_P_VALUE
+    except Exception:  # e.g. a constant series
+        return False

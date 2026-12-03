@@ -41,6 +41,30 @@ CREATE TABLE IF NOT EXISTS transactions (
     note TEXT,
     FOREIGN KEY (product_id) REFERENCES products(id)
 );
+
+-- One cached Inventory Policy per Product (ADR 0002). basis is 'forecast', 'history',
+-- or NULL when there are too few Sales for a policy. demand_through is the last Shop Day
+-- of the Demand series the row was computed from; stale = 1 means its inputs changed.
+CREATE TABLE IF NOT EXISTS inventory_policies (
+    product_id INTEGER PRIMARY KEY,
+    basis TEXT,
+    demand_through DATE NOT NULL,
+    last_sale_date DATE,
+    stale INTEGER NOT NULL DEFAULT 0,
+    reorder_point INTEGER,
+    safety_stock INTEGER,
+    eoq INTEGER,
+    avg_daily_demand REAL NOT NULL,
+    demand_std REAL NOT NULL,
+    annual_demand REAL NOT NULL,
+    lead_time_demand REAL NOT NULL,
+    planning_horizon_days INTEGER NOT NULL,
+    arima_p INTEGER,
+    arima_d INTEGER,
+    arima_q INTEGER,
+    computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+);
 """
 
 
@@ -52,8 +76,10 @@ def database_path() -> str:
 def connect() -> sqlite3.Connection:
     # check_same_thread=False: FastAPI may open the connection in one worker thread
     # and run the endpoint in another. Each request still gets its own connection.
-    conn = sqlite3.connect(database_path(), check_same_thread=False)
+    # timeout: the policy warm-up thread may be writing while a request writes too.
+    conn = sqlite3.connect(database_path(), check_same_thread=False, timeout=30)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
     return conn
 
 

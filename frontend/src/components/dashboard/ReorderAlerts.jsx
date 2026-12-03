@@ -1,16 +1,23 @@
 import React from 'react';
 import { AlertTriangle } from 'lucide-react';
+import { StockStatusBadge } from '../ui/StockStatusBadge';
+
+/** A whole-unit quantity, or a dash when there is no Inventory Policy yet. */
+const quantity = (value) => (value == null ? '—' : value.toLocaleString());
 
 const ReorderAlertCard = ({ product }) => (
   <div className="bg-white p-4 rounded-lg border border-red-100 shadow-sm flex flex-col justify-between hover:shadow-md transition-shadow">
     <div>
-      <div className="flex justify-between items-start mb-2">
+      <div className="flex justify-between items-start mb-2 gap-2">
         <span className="inline-block px-2 py-1 rounded text-xs font-semibold bg-gray-100 text-gray-600">
           {product.code}
         </span>
-        <span className="text-xs font-bold text-red-600 bg-red-50 px-2 py-1 rounded-full">
-          เหลือ {product.current_stock} {product.unit}
-        </span>
+        <div className="flex items-center gap-2">
+          <StockStatusBadge status={product.stock_status} />
+          <span className="text-xs font-bold text-red-600 bg-red-50 px-2 py-1 rounded-full">
+            เหลือ {product.current_stock.toLocaleString()} {product.unit}
+          </span>
+        </div>
       </div>
       <h4 className="font-bold text-gray-900 mb-1">{product.name}</h4>
     </div>
@@ -18,19 +25,19 @@ const ReorderAlertCard = ({ product }) => (
     <div className="mt-4 pt-3 border-t border-gray-50">
       <div className="flex justify-between items-center text-sm">
         <span className="text-gray-600">จุดสั่งซื้อ (ROP):</span>
-        <span className="font-mono font-medium">{Math.round(product.rop)}</span>
+        <span className="font-mono font-medium">{quantity(product.reorder_point)}</span>
       </div>
       <div className="flex justify-between items-center mt-1">
-        <span className="text-gray-800 font-semibold">แนะนำสั่งซื้อ:</span>
+        <span className="text-gray-800 font-semibold">แนะนำสั่งซื้อ (EOQ):</span>
         <span className="font-bold text-lg text-emerald-600">
-          {Math.round(product.eoq).toLocaleString()} <span className="text-xs font-normal text-gray-500">{product.unit}</span>
+          {quantity(product.eoq)} <span className="text-xs font-normal text-gray-500">{product.unit}</span>
         </span>
       </div>
     </div>
   </div>
 );
 
-/** Red panel listing every product at or below its Reorder Point. Renders nothing when there are none. */
+/** Red panel listing every product that is Out of Stock or at/below its Reorder Point. Renders nothing when there are none. */
 export const ReorderAlerts = ({ products }) => {
   if (!products?.length) return null;
   return (

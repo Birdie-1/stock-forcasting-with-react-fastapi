@@ -34,41 +34,47 @@ Domain vocabulary lives in `GLOSSARY.md`; architectural decisions in `docs/adr/`
 
 FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_factory = sqlite3.Row` lets rows be cast to `dict`.
 
-- `main.py` — builds the app, CORS, `lifespan` (runs `init_db`; with `SEED_DEMO_DATA=1` also seeds an empty DB via `scripts.generate_mock_data.seed_if_empty`), mounts routers
-- `db.py` — schema, `connect()`, `connection()` context manager, and the `DbConnection` FastAPI dependency (one connection per request, always closed). DB path defaults to `backend/inventory.db`; override with `INVENTORY_DB`
+- `main.py` — builds the app, CORS, `lifespan` (runs `init_db`; with `SEED_DEMO_DATA=1` also seeds an empty DB via `scripts.generate_mock_data.seed_if_empty`; then starts the policy warm-up thread unless `POLICY_WARM_UP=0`), mounts routers
+- `db.py` — schema, `connect()` (turns on `PRAGMA foreign_keys`), `connection()` context manager, and the `DbConnection` FastAPI dependency (one connection per request, always closed). DB path defaults to `backend/inventory.db`; override with `INVENTORY_DB`
 - `models.py` — Pydantic request bodies
-- `forecasting.py` — ARIMA (`to_daily_series`, `find_best_arima_params`, `forecast_demand`)
-- `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()`, the single helper all routes use for reorder figures
+- `shopday.py` — Shop Days in Asia/Bangkok (`shop_today()`, `last_complete_shop_day()`)
+- `forecasting.py` — ARIMA (`daily_demand`, `fit_best_arima` → `FittedModel.forecast()`, `fit_arima`)
+- `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()` → `InventoryPolicy` (pure, no DB)
+- `policies.py` — the per-product policy cache (`get_inventory_policy`, `mark_policy_stale`, `warm_up`), `stock_status()` and `products_with_status()`. Routes read reorder figures only through here
 - `routes/` — one `APIRouter` per area (`products`, `transactions`, `sales`, `forecast`, `dashboard`, `analytics`)
 - `scripts/` — `generate_mock_data` (seeded; sales end yesterday Bangkok time, transactions stored in UTC), `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
 - `Dockerfile` — demo image: DB in `/tmp`, `SEED_DEMO_DATA=1`, listens on `$PORT`. `render.yaml` (repo root) deploys it; `frontend/vercel.json` handles SPA rewrites
-- `tests/` — pytest; the `client` fixture gives each test a fresh temp database
+- `tests/` — pytest; the `client` fixture gives each test a fresh temp database with the warm-up off
 
-**Database schema (3 tables):**
+**Database schema (4 tables):**
 - `products` — catalog with EOQ inputs (`unit_cost`, `ordering_cost`, `holding_cost_percentage`, `lead_time_days`, `current_stock`)
 - `sales_history` — one row per day/product for past sales; drives ARIMA and analytics
 - `transactions` — stock-in / stock-out log; `'out'` transactions are automatically mirrored into `sales_history`
+- `inventory_policies` — cached Inventory Policy per product (ADR 0002): basis, ROP / SS / EOQ, ARIMA order, `demand_through`, `stale`
 
-**ARIMA pipeline:**
-1. `find_best_arima_params()` — grid-searches `(p,d,q)` up to `(3,2,3)` by AIC; runs ADF test to decide `d` range
-2. `forecast_demand()` — requires ≥10 data points; resamples to daily, fits ARIMA, returns forecast + confidence intervals
-3. `get_product_demand_metrics()` (in `inventory.py`) — computes `avg_daily` and `demand_std` from `sales_history`; feeds `compute_inventory_policy()`
+**Inventory Policy pipeline (ADR 0001):**
+1. `daily_demand()` — Demand per Shop Day from the first Sale through yesterday (today is still in progress); missing days are 0
+2. ≥10 Sales: `fit_best_arima()` grid-searches `(p,d,q)` up to `(3,2,3)` by AIC (ADF test picks the `d` range, ~4 s). Policy Basis `forecast`: lead-time demand = sum of the Forecast over the lead time, Safety Stock from the residual std, EOQ from the mean Forecast over the Planning Horizon `max(lead_time, 30)`
+3. 2–9 Sales, or every fit fails: basis `history` (mean / std of daily Demand). Fewer than 2: no policy (`reorder_point` null)
+4. ROP / SS / EOQ are whole units, rounded up (`whole_units()`)
 
-**Inventory math helpers:** `calculate_eoq()`, `calculate_safety_stock()` (Z-score, 95% default), `calculate_rop()`. ADR 0001/0002 describe the planned move to Forecast-driven, cached Inventory Policies.
+**Caching (ADR 0002):** a cached row is fresh while `stale = 0` and `demand_through` is yesterday. Sales inside the series (`mark_policy_stale(conn, id, sale_date)`) and changed cost / lead-time inputs make it stale; it is recomputed on the next read. `/api/forecast` refits the cached ARIMA order once for the on-screen forecast instead of grid-searching again.
+
+**Stock Status:** `stock_status(on_hand, reorder_point)` → `out_of_stock` (≤ 0) > `reorder` (≤ ROP) > `healthy`. The API returns it on products, dashboard, forecast and analytics; the frontend never derives it.
 
 **API routes:**
 | Route | Purpose |
 |---|---|
 | `GET/POST /api/products` | List (with optional `?search=`) / create |
-| `GET/PUT/DELETE /api/products/{id}` | Single product CRUD |
+| `GET/PUT/DELETE /api/products/{id}` | Single product CRUD; DELETE is 409 once the product has sales or transactions |
 | `POST /api/transactions` | Stock in/out; updates `current_stock` atomically |
 | `GET /api/transactions` | Transaction log |
-| `POST /api/sales/bulk` | Bulk insert sales records (JSON) |
-| `POST /api/sales/upload` | CSV upload (columns: `product_code`, `date`, `quantity`) |
+| `POST /api/sales/bulk` | Sales Backfill as JSON (stock untouched) |
+| `POST /api/sales/upload` | CSV upload (`product_code`, `date`, `quantity`) + form field `mode` = `record` (Sale + Stock-out, stock can't go negative) or `backfill`; validates every row, all or nothing |
 | `GET /api/sales/{product_id}` | Raw sales history |
-| `GET /api/forecast/{product_id}` | ARIMA forecast + EOQ/SS/ROP metrics |
-| `GET /api/dashboard` | KPI summary, low-stock alerts |
-| `GET /api/analytics` | Sales trends, top products, category value, stock health |
+| `GET /api/forecast/{product_id}` | `{product, stock_status, inventory_policy, forecast}`; `forecast` is null (still 200) without an ARIMA fit |
+| `GET /api/dashboard` | KPI summary, `stock_status_counts`, `reorder_products` (out of stock first) |
+| `GET /api/analytics` | Sales trends, top products, category value, `stock_status_counts`, `inventory_turnover` (last 365 Shop Days) |
 
 ### Frontend — `frontend/src/`
 
@@ -78,13 +84,13 @@ React 18 SPA with React Router v7. All routing is URL-based via `react-router-do
 - `components/Layout.jsx` — sidebar nav shell
 - `pages/` — one file per route: `Dashboard`, `Products`, `Transactions`, `Forecasting`, `SalesUpload`, `Analytics`. Pages hold state, data fetching and layout only
 - `components/<page>/` — the pieces of one page (`dashboard/`, `analytics/`, `forecast/`); `ProductModal` / `TransactionModal` at the top level
-- `components/ui/` — shared building blocks: `Card`, `StatCard`, `MetricCard`, `Modal` + `ModalActions`, `FormControls` (`Field`, `Input`, `Select`, `Textarea`, `ProductOptions`), `Spinner`, `Skeleton`, `EmptyState`, `ConfirmationModal`
+- `components/ui/` — shared building blocks: `StockStatusBadge`, `Card`, `StatCard`, `MetricCard`, `Modal` + `ModalActions`, `FormControls` (`Field`, `Input`, `Select`, `Textarea`, `ProductOptions`), `Spinner`, `Skeleton`, `EmptyState`, `ConfirmationModal`
 - `lib/` — pure, tested functions: `forecastChart.js` (weekly grouping, cost curve, sawtooth simulation), `format.js` (Thai dates in Asia/Bangkok, baht), `download.js`
 - `hooks/useForm.js` — form state + `bind(field, parse)` for inputs
-- `constants.js` — `API_URL` (from `VITE_API_URL`, default `http://localhost:8000`), chart colors, tooltip style, labels
+- `constants.js` — `API_URL` (from `VITE_API_URL`, default `http://localhost:8000`), chart colors, tooltip style, labels, `STOCK_STATUS` / `POLICY_BASIS_LABELS`
 - `services/api.js` — `apiCall()` (toasts errors), `sendJson()`, `uploadFile()`; fetches the backend directly (no Vite proxy)
 - Charts use **Recharts**; icons use **lucide-react**; toasts use **react-hot-toast**. Tailwind classes that vary by prop are spelled out in full in lookup maps (see `StatCard`, `MetricCard`) so Tailwind can find them
 
 ### Key data flow to know
 
-`'out'` transactions → automatically written to `sales_history` → feeds ARIMA forecasts and all analytics. If sales history is sparse (< 10 rows for a product), `/api/forecast` returns 400.
+`'out'` transactions → automatically written to `sales_history` (dated today, Bangkok) → feeds ARIMA forecasts and all analytics. A Sale dated today enters the Inventory Policy the next Shop Day. With < 10 Sales a product's policy uses the History basis and `/api/forecast` returns `forecast: null`.

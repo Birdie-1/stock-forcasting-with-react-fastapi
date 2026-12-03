@@ -16,3 +16,20 @@ export const TRANSACTION_TYPE_LABELS = {
 };
 
 export const PRODUCT_CATEGORIES = ['Whiskey', 'Vodka', 'Rum', 'Beer', 'Wine', 'Gin', 'Liqueur'];
+
+/**
+ * Stock Status as the API reports it, in precedence order (see GLOSSARY.md).
+ * Class names are spelled out in full so Tailwind can find them.
+ */
+export const STOCK_STATUS = {
+  out_of_stock: { label: 'หมดสต๊อก', badge: 'bg-red-100 text-red-700', color: '#ef4444' },
+  reorder: { label: 'ต้องสั่งซื้อ', badge: 'bg-amber-100 text-amber-700', color: '#f59e0b' },
+  healthy: { label: 'ปกติ', badge: 'bg-green-100 text-green-700', color: '#10b981' },
+};
+export const STOCK_STATUS_ORDER = ['out_of_stock', 'reorder', 'healthy'];
+
+/** Policy Basis: which evidence the Reorder Point, Safety Stock and EOQ came from. */
+export const POLICY_BASIS_LABELS = {
+  forecast: 'พยากรณ์ ARIMA',
+  history: 'ค่าเฉลี่ยยอดขายในอดีต',
+};

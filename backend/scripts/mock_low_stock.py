@@ -5,7 +5,7 @@ Run from backend/:  python -m scripts.mock_low_stock
 import random
 
 import db
-from inventory import compute_inventory_policy
+from policies import get_inventory_policy
 
 RESET_STOCK = 1000
 LOW_STOCK_PRODUCTS = 5
@@ -21,17 +21,16 @@ def main():
         print(f"\nTargeting {len(targets)} products to be low stock:")
 
         for product in targets:
-            policy = compute_inventory_policy(product, conn)
-            if policy["avg_daily_demand"] <= 0:
-                print(f" - {product['name']}: No sales data, skipping.")
+            policy = get_inventory_policy(conn, product)
+            if policy.reorder_point is None:
+                print(f" - {product['name']}: Too few sales for a Reorder Point, skipping.")
                 continue
 
             # Somewhere between 50% and 90% of the Reorder Point.
-            rop = policy["reorder_point"]
+            rop = policy.reorder_point
             new_stock = int(rop * random.uniform(0.5, 0.9)) if rop > 0 else 0
             conn.execute("UPDATE products SET current_stock = ? WHERE id = ?", (new_stock, product["id"]))
-            print(f" - {product['name']}: AvgSales={policy['avg_daily_demand']:.2f}, "
-                  f"ROP={rop:.2f}, Set Stock -> {new_stock}")
+            print(f" - {product['name']}: basis={policy.basis}, ROP={rop}, Set Stock -> {new_stock}")
 
         conn.commit()
 
