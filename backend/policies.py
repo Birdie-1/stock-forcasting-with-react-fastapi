@@ -31,7 +31,7 @@ POLICY_INPUTS = {"unit_cost", "ordering_cost", "holding_cost_percentage", "lead_
 # the same Product twice. Cache hits don't take the lock.
 _compute_lock = threading.Lock()
 
-_POLICY_FIELDS = [f.name for f in fields(InventoryPolicy) if f.name != "arima_order"]
+POLICY_FIELDS = [f.name for f in fields(InventoryPolicy) if f.name != "arima_order"]
 
 
 def stock_status(on_hand: int, reorder_point: int | None) -> str:
@@ -61,7 +61,7 @@ def get_inventory_policy(conn: sqlite3.Connection, product: dict) -> InventoryPo
             )
         ]
         policy = compute_inventory_policy(product, sales, last_complete_shop_day())
-        _save(conn, product["id"], policy)
+        save_policy(conn, product["id"], policy)
         conn.commit()
         return policy
 
@@ -142,14 +142,15 @@ def _read_fresh(conn, product_id: int, through: str) -> InventoryPolicy | None:
     row = dict(row)
     order = (row["arima_p"], row["arima_d"], row["arima_q"])
     return InventoryPolicy(
-        **{name: row[name] for name in _POLICY_FIELDS},
+        **{name: row[name] for name in POLICY_FIELDS},
         arima_order=order if None not in order else None,
     )
 
 
-def _save(conn, product_id: int, policy: InventoryPolicy) -> None:
+def save_policy(conn, product_id: int, policy: InventoryPolicy) -> None:
+    """Store a fresh policy for a Product, replacing any cached one. Does not commit."""
     p, d, q = policy.arima_order or (None, None, None)
-    values = {name: getattr(policy, name) for name in _POLICY_FIELDS}
+    values = {name: getattr(policy, name) for name in POLICY_FIELDS}
     values.update(product_id=product_id, arima_p=p, arima_d=d, arima_q=q, stale=0)
     columns = ", ".join(values)
     placeholders = ", ".join("?" for _ in values)

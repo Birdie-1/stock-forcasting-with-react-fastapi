@@ -11,6 +11,11 @@ RUN pip install -r requirements.txt
 
 COPY . .
 
+# Compute the demo's Inventory Policies now, on the build machine, instead of at every
+# cold start: 15 ARIMA grid searches take ~1 min here but many minutes on the free
+# instance's 0.15 CPU. Startup loads them after seeding (see scripts/demo_policies.py).
+RUN python -m scripts.demo_policies
+
 # The demo database lives inside the container: every deploy or restart starts
 # from fresh mock data whose sales end yesterday.
 ENV INVENTORY_DB=/tmp/inventory.db \
