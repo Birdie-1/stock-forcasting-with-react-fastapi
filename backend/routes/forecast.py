@@ -3,7 +3,7 @@ from datetime import date
 from fastapi import APIRouter, Query
 
 from db import DbConnection
-from forecasting import FittedModel, daily_demand, fit_arima, forecast_dates
+from forecasting import FittedModel, daily_demand, fit_arima, forecast_dates, is_usable
 from policies import cached_forecast, get_inventory_policy, stock_status
 from routes.products import get_product_or_404
 
@@ -50,8 +50,9 @@ def _forecast(conn, product_id: int, order, demand_through: str, periods: int) -
             "SELECT sale_date, quantity FROM sales_history WHERE product_id = ?", (product_id,)
         )
     ]
-    result = fit_arima(daily_demand(sales, through), order)
-    if result is None:
+    series = daily_demand(sales, through)
+    result = fit_arima(series, order)
+    if result is None or not is_usable(FittedModel(order, result), series.to_numpy()):
         return None
     values, confidence_intervals = FittedModel(order, result).forecast(periods)
     return {

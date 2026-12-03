@@ -1,6 +1,7 @@
 """Inventory math and the Inventory Policy (ADR 0001)."""
 from datetime import date, timedelta
 
+import numpy as np
 import pytest
 
 import inventory
@@ -115,3 +116,50 @@ def test_policy_ignores_how_far_ahead_the_user_looks():
     long_lead = {**PRODUCT, "lead_time_days": 45}
     policy = compute_inventory_policy(long_lead, sales_ending([10, 12]), THROUGH)
     assert policy.planning_horizon_days == 45
+
+
+# --- Broken fits ----------------------------------------------------------------------
+
+class FakeFit:
+    """Stands in for a statsmodels result: a constant forecast with given intervals."""
+
+    def __init__(self, aic, level, interval=(0.0, 20.0)):
+        self.aic, self.level, self.interval = aic, level, interval
+        self.resid = np.ones(50)
+
+    def get_forecast(self, steps):
+        level, interval = self.level, self.interval
+
+        class Prediction:
+            predicted_mean = np.full(steps, level, dtype=float)
+
+            @staticmethod
+            def conf_int():
+                return np.tile(np.array(interval, dtype=float), (steps, 1))
+
+        return Prediction()
+
+
+def test_grid_search_skips_fits_with_nan_intervals_or_exploding_forecasts(monkeypatch):
+    """On x86 the lowest-AIC model for one demo product exploded (ROP 412,852) with NaN intervals."""
+    import forecasting
+
+    fits = {
+        (1, 1, 1): FakeFit(aic=100, level=10, interval=(np.nan, np.nan)),  # best AIC, NaN intervals
+        (2, 1, 1): FakeFit(aic=110, level=10_000),                         # exploding forecast
+        (1, 1, 2): FakeFit(aic=120, level=10),                             # usable
+    }
+    monkeypatch.setattr(forecasting, "fit_arima", lambda values, order: fits.get(order))
+    monkeypatch.setattr(forecasting, "_is_stationary", lambda values: False)
+
+    model = forecasting.fit_best_arima(np.full(60, 12.0))
+    assert model.order == (1, 1, 2)
+
+
+def test_no_usable_fit_falls_back_to_history(monkeypatch):
+    import forecasting
+
+    monkeypatch.setattr(forecasting, "fit_arima", lambda values, order: FakeFit(aic=1, level=np.inf))
+    policy = compute_inventory_policy(PRODUCT, sales_ending([10] * 12), THROUGH)
+    assert policy.basis == "history"
+    assert policy.reorder_point == 70
