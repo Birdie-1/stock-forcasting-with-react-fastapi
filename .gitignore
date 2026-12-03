@@ -67,3 +67,6 @@ Thumbs.db
 *.csv
 *.txt
 !requirements*.txt
+
+# Precomputed demo Inventory Policies, generated in the Docker build
+backend/demo_policies.json

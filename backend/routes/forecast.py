@@ -4,7 +4,7 @@ from fastapi import APIRouter, Query
 
 from db import DbConnection
 from forecasting import FittedModel, daily_demand, fit_arima, forecast_dates
-from policies import get_inventory_policy, stock_status
+from policies import cached_forecast, get_inventory_policy, stock_status
 from routes.products import get_product_or_404
 
 router = APIRouter(prefix="/api/forecast", tags=["forecast"])
@@ -30,20 +30,30 @@ def get_forecast(product_id: int, conn: DbConnection, periods: int = Query(30, g
 
 
 def _forecast(conn, product_id: int, order, demand_through: str, periods: int) -> dict | None:
-    """Refit the cached ARIMA order (one fit, not a grid search) and forecast `periods` days."""
+    """The Forecast stored with the policy, or (if missing) a refit of the cached ARIMA order."""
     if order is None:
         return None
+    p, d, q = order
+    through = date.fromisoformat(demand_through)
+    cached = cached_forecast(conn, product_id, demand_through, periods)
+    if cached is not None:
+        values, confidence_intervals = cached
+        return {
+            "dates": forecast_dates(through, periods),
+            "values": values,
+            "confidence_intervals": confidence_intervals,
+            "arima_params": {"p": p, "d": d, "q": q},
+        }
+
     sales = [
         dict(row) for row in conn.execute(
             "SELECT sale_date, quantity FROM sales_history WHERE product_id = ?", (product_id,)
         )
     ]
-    through = date.fromisoformat(demand_through)
     result = fit_arima(daily_demand(sales, through), order)
     if result is None:
         return None
     values, confidence_intervals = FittedModel(order, result).forecast(periods)
-    p, d, q = order
     return {
         "dates": forecast_dates(through, periods),
         "values": values,

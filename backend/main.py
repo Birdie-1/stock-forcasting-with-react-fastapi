@@ -1,22 +1,32 @@
 """FastAPI entry point: builds the app and mounts the routers."""
+import logging
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from db import init_db
+from db import connection, init_db
 from policies import start_warm_up
 from routes import analytics, dashboard, forecast, products, sales, transactions
+
+# uvicorn only configures its own loggers; this makes the app's (e.g. the warm-up timing) visible too.
+logging.basicConfig(level=logging.INFO, format="%(levelname)s:     %(name)s: %(message)s")
+log = logging.getLogger(__name__)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
     if os.environ.get("SEED_DEMO_DATA") == "1":
+        from scripts.demo_policies import load_policies
         from scripts.generate_mock_data import seed_if_empty
 
-        seed_if_empty()
+        if seed_if_empty():
+            # Policies computed when the image was built (scripts/demo_policies.py), so the
+            # warm-up below has nothing left to do instead of minutes of ARIMA on a small CPU.
+            with connection() as conn:
+                log.info("Loaded %d precomputed Inventory Policies", load_policies(conn))
 
     # Fill the Inventory Policy cache in the background (ADR 0002). POLICY_WARM_UP=0 turns it off.
     warm_up = None
@@ -49,10 +59,7 @@ def root():
 
 
 if __name__ == "__main__":
-    import logging
-
     import uvicorn
 
-    logging.basicConfig(level=logging.INFO)
 
     uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))

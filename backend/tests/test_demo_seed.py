@@ -22,8 +22,14 @@ def test_startup_with_flag_seeds_sales_ending_yesterday(tmp_path, monkeypatch):
     monkeypatch.setenv("SEED_DEMO_DATA", "1")
     monkeypatch.setenv("POLICY_WARM_UP", "0")  # 15 ARIMA grid searches would take a minute
 
+    import scripts.demo_policies
+
+    loads = []
+    monkeypatch.setattr(scripts.demo_policies, "load_policies", lambda conn: loads.append(conn) or 0)
+
     from main import app
     with TestClient(app) as client:
+        assert len(loads) == 1  # precomputed policies are loaded right after seeding
         ids = product_ids()
         assert len(ids) == 15
 
@@ -34,3 +40,4 @@ def test_startup_with_flag_seeds_sales_ending_yesterday(tmp_path, monkeypatch):
     # A restart on the same database must not seed a second time.
     with TestClient(app):
         assert len(product_ids()) == 15
+    assert len(loads) == 1  # not after a restart that didn't seed

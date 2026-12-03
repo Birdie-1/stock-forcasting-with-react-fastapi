@@ -42,6 +42,7 @@ FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_
 - `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()` → `InventoryPolicy` (pure, no DB)
 - `policies.py` — the per-product policy cache (`get_inventory_policy`, `mark_policy_stale`, `warm_up`), `stock_status()` and `products_with_status()`. Routes read reorder figures only through here
 - `routes/` — one `APIRouter` per area (`products`, `transactions`, `sales`, `forecast`, `dashboard`, `analytics`)
+- `scripts/demo_policies.py` — the Docker build precomputes the demo seed's policies (+ their 365-day Forecasts) into `demo_policies.json`; a freshly seeded container loads those whose input fingerprint matches, so a cold start runs no ARIMA
 - `scripts/` — `generate_mock_data` (seeded; sales end yesterday Bangkok time, transactions stored in UTC), `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
 - `Dockerfile` — demo image: DB in `/tmp`, `SEED_DEMO_DATA=1`, listens on `$PORT`. `render.yaml` (repo root) deploys it; `frontend/vercel.json` handles SPA rewrites
 - `tests/` — pytest; the `client` fixture gives each test a fresh temp database with the warm-up off
@@ -58,7 +59,7 @@ FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_
 3. 2–9 Sales, or every fit fails: basis `history` (mean / std of daily Demand). Fewer than 2: no policy (`reorder_point` null)
 4. ROP / SS / EOQ are whole units, rounded up (`whole_units()`)
 
-**Caching (ADR 0002):** a cached row is fresh while `stale = 0` and `demand_through` is yesterday. Sales inside the series (`mark_policy_stale(conn, id, sale_date)`) and changed cost / lead-time inputs make it stale; it is recomputed on the next read. `/api/forecast` refits the cached ARIMA order once for the on-screen forecast instead of grid-searching again.
+**Caching (ADR 0002):** a cached row is fresh while `stale = 0` and `demand_through` is yesterday. Sales inside the series (`mark_policy_stale(conn, id, sale_date)`) and changed cost / lead-time inputs make it stale; it is recomputed on the next read. The policy's 365-day Forecast is stored in `policy_forecasts`, so `/api/forecast` serves it without refitting (it refits the cached order only if that row is missing).
 
 **Stock Status:** `stock_status(on_hand, reorder_point)` → `out_of_stock` (≤ 0) > `reorder` (≤ ROP) > `healthy`. The API returns it on products, dashboard, forecast and analytics; the frontend never derives it.
 

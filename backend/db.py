@@ -65,6 +65,16 @@ CREATE TABLE IF NOT EXISTS inventory_policies (
     computed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
 );
+
+-- The Forecast that came with a cached policy (JSON lists), so /api/forecast doesn't refit.
+-- Valid only while it matches the policy's demand_through.
+CREATE TABLE IF NOT EXISTS policy_forecasts (
+    product_id INTEGER PRIMARY KEY,
+    demand_through DATE NOT NULL,
+    forecast_values TEXT NOT NULL,
+    forecast_intervals TEXT NOT NULL,
+    FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+);
 """
 
 
