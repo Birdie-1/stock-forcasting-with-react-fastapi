@@ -1,4 +1,5 @@
 """FastAPI entry point: builds the app and mounts the routers."""
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -11,6 +12,10 @@ from routes import analytics, dashboard, forecast, products, sales, transactions
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    if os.environ.get("SEED_DEMO_DATA") == "1":
+        from scripts.generate_mock_data import seed_if_empty
+
+        seed_if_empty()
     yield
 
 
@@ -36,4 +41,4 @@ def root():
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="0.0.0.0", port=8000)
+    uvicorn.run(app, host="0.0.0.0", port=int(os.environ.get("PORT", 8000)))

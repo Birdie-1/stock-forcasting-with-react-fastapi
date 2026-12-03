@@ -1,13 +1,25 @@
 """Reset the database and fill it with mock Products, Sales and transactions.
 
 Run from backend/:  python -m scripts.generate_mock_data
+
+Sales always end yesterday (Bangkok time), so the data never goes stale: re-run
+the script, or start the API with SEED_DEMO_DATA=1, and the charts start from today.
 """
 import random
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import numpy as np
 
 import db
+
+SHOP_TIMEZONE = ZoneInfo("Asia/Bangkok")
+RANDOM_SEED = 42
+
+
+def shop_now() -> datetime:
+    """The current time in the shop's timezone, as a naive datetime."""
+    return datetime.now(SHOP_TIMEZONE).replace(tzinfo=None)
 
 
 def reset_database():
@@ -43,6 +55,16 @@ def generate_seasonal_pattern(base_demand, num_days, trend=0.0, seasonality_stre
     sales = np.maximum(sales, 0)  # No negative sales
     
     return np.round(sales).astype(int)
+
+def initial_stock(product):
+    """On-hand Stock worth 0.8x-3.5x of demand over the Lead Time.
+
+    Roughly a third of products land at or below their Reorder Point, so the
+    dashboard shows a mix of healthy and reorder items instead of all red.
+    """
+    lead_time_demand = product['base_demand'] * product['lead_time_days']
+    return round(lead_time_demand * random.uniform(0.8, 3.5))
+
 
 def insert_products(conn):
     """Insert alcohol products"""
@@ -264,7 +286,7 @@ def insert_products(conn):
             product['code'], product['name'], product['category'], 
             product['unit'], product['unit_cost'], product['ordering_cost'],
             product['holding_cost_percentage'], product['lead_time_days'],
-            random.randint(50, 200)  # Random initial stock
+            initial_stock(product)
         ))
         product_ids.append((cursor.lastrowid, product))
     
@@ -272,13 +294,12 @@ def insert_products(conn):
     return product_ids
 
 def generate_sales_data(conn, product_ids, months=36):
-    """Generate 36 months of sales data"""
+    """Generate `months` of daily sales, the last one dated yesterday."""
     cursor = conn.cursor()
-    
-    # Calculate date range
-    end_date = datetime.now().date()
-    start_date = end_date - timedelta(days=months * 30)
-    num_days = (end_date - start_date).days
+
+    end_date = shop_now().date() - timedelta(days=1)
+    num_days = months * 30
+    start_date = end_date - timedelta(days=num_days - 1)
     
     for product_id, product_info in product_ids:
         # Generate sales pattern
@@ -316,19 +337,17 @@ def generate_recent_transactions(conn, product_ids):
         'จ่ายให้สาขา'
     ]
     
-    # Generate 50 random transactions in the last 30 days
-    end_date = datetime.now()
+    # Generate 50 random transactions in the last 30 days, none in the future.
+    # Stored in UTC like SQLite's CURRENT_TIMESTAMP; the frontend shows Bangkok time.
+    end_date = datetime.now(timezone.utc).replace(tzinfo=None)
     start_date = end_date - timedelta(days=30)
-    
+    window_minutes = 30 * 24 * 60
+
     for _ in range(50):
         product_id, _ = random.choice(product_ids)
         trans_type = random.choice(transaction_types)
         quantity = random.randint(10, 100)
-        trans_date = start_date + timedelta(
-            days=random.randint(0, 30),
-            hours=random.randint(0, 23),
-            minutes=random.randint(0, 59)
-        )
+        trans_date = start_date + timedelta(minutes=random.randint(0, window_minutes))
         note = random.choice(notes)
         
         cursor.execute("""
@@ -340,19 +359,44 @@ def generate_recent_transactions(conn, product_ids):
     conn.commit()
     print("Generated 50 recent transactions")
 
+def populate(conn):
+    """Fill an empty schema with mock Products, Sales and transactions.
+
+    Seeded, so every run produces the same shape of data relative to today.
+    """
+    random.seed(RANDOM_SEED)
+    np.random.seed(RANDOM_SEED)
+
+    print("Inserting products...")
+    product_ids = insert_products(conn)
+    print(f"Inserted {len(product_ids)} products")
+
+    print("Generating 36 months of sales data...")
+    generate_sales_data(conn, product_ids, months=36)
+
+    print("Generating recent transactions...")
+    generate_recent_transactions(conn, product_ids)
+
+
+def seed_if_empty() -> bool:
+    """Populate the database when it has no Products. Returns True if it seeded.
+
+    Used by the API at startup when SEED_DEMO_DATA=1 (the hosted demo), so a fresh
+    container always comes up with data that ends yesterday.
+    """
+    with db.connection() as conn:
+        db.init_db(conn)
+        if conn.execute("SELECT COUNT(*) FROM products").fetchone()[0] > 0:
+            return False
+        populate(conn)
+        return True
+
+
 def main():
     print("Initializing database...")
     conn = reset_database()
     try:
-        print("Inserting products...")
-        product_ids = insert_products(conn)
-        print(f"Inserted {len(product_ids)} products")
-
-        print("Generating 36 months of sales data...")
-        generate_sales_data(conn, product_ids, months=36)
-
-        print("Generating recent transactions...")
-        generate_recent_transactions(conn, product_ids)
+        populate(conn)
 
         print("\n✅ Mock data generation completed successfully!")
         print(f"Database file: {db.database_path()}")
