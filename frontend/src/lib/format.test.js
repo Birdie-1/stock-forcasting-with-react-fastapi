@@ -16,4 +16,10 @@ describe('format', () => {
   it('formats baht with thousands separators', () => {
     expect(formatBaht(1234567)).toBe('฿1,234,567');
   });
+
+  it('shows satang with two decimals, and none for whole amounts', () => {
+    expect(formatBaht(4.5)).toBe('฿4.50');
+    expect(formatBaht(78082.9)).toBe('฿78,082.90');
+    expect(formatBaht(52)).toBe('฿52');
+  });
 });

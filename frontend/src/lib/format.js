@@ -20,4 +20,8 @@ export const formatShortDateTime = (utcTimestamp) =>
     day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: SHOP_TIMEZONE,
   });
 
-export const formatBaht = (amount) => `฿${amount.toLocaleString()}`;
+/** "฿1,234" for whole amounts, "฿4.50" when there are satang. */
+export const formatBaht = (amount) => {
+  const digits = Number.isInteger(amount) ? 0 : 2;
+  return `฿${amount.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+};

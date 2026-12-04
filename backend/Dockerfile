@@ -18,7 +18,8 @@ COPY . .
 
 # Compute the demo's Inventory Policies now, on the build machine, instead of at every
 # cold start: 15 ARIMA grid searches take ~1 min here but many minutes on the free
-# instance's 0.15 CPU. Startup loads them after seeding (see scripts/demo_policies.py).
+# instance's 0.15 CPU. The seed follows the calendar, so this covers each of the next
+# 30 days (~2 min); startup loads the matching day after seeding (see scripts/demo_policies.py).
 RUN python -m scripts.demo_policies
 
 # The demo database lives inside the container: every deploy or restart starts

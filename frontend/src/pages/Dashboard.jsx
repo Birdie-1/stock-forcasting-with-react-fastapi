@@ -35,7 +35,7 @@ const Dashboard = () => {
       <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
         <StatCard label="สินค้าทั้งหมด" value={stats?.total_products || 0} icon={Package} accent="amber" />
         <StatCard label="ต้องสั่งซื้อ / หมดสต๊อก" value={stats?.reorder_products?.length || 0} icon={AlertTriangle} accent="red" />
-        <StatCard label="มูลค่าสต๊อก" value={formatBaht(stats?.total_stock_value || 0)} icon={DollarSign} accent="emerald" />
+        <StatCard label="มูลค่าสต๊อก" value={formatBaht(Math.round(stats?.total_stock_value || 0))} icon={DollarSign} accent="emerald" />
       </div>
 
       <ReorderAlerts products={stats?.reorder_products} />

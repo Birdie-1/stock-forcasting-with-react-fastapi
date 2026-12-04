@@ -12,10 +12,10 @@ def upload_csv(client, csv, mode):
 # --- Products -----------------------------------------------------------------
 
 def test_create_and_get_product(client):
-    product_id = make_product(client, code="WHI001", name="Whisky")
+    product_id = make_product(client, code="DRK001", name="Drinking water")
     product = client.get(f"/api/products/{product_id}").json()
-    assert product["code"] == "WHI001"
-    assert product["name"] == "Whisky"
+    assert product["code"] == "DRK001"
+    assert product["name"] == "Drinking water"
     assert product["current_stock"] == 0
 
 
@@ -31,10 +31,10 @@ def test_unknown_product_is_404(client):
 
 
 def test_search_matches_code_name_or_category(client):
-    make_product(client, code="WHI001", name="Whisky", category="Spirits")
-    make_product(client, code="BEE001", name="Beer", category="Malt")
-    assert [p["code"] for p in client.get("/api/products", params={"search": "whi"}).json()] == ["WHI001"]
-    assert [p["code"] for p in client.get("/api/products", params={"search": "malt"}).json()] == ["BEE001"]
+    make_product(client, code="DRK001", name="Drinking water", category="Drinks")
+    make_product(client, code="SNK001", name="Potato chips", category="Snacks")
+    assert [p["code"] for p in client.get("/api/products", params={"search": "drk"}).json()] == ["DRK001"]
+    assert [p["code"] for p in client.get("/api/products", params={"search": "snack"}).json()] == ["SNK001"]
     assert len(client.get("/api/products").json()) == 2
 
 
@@ -156,8 +156,8 @@ def test_bulk_sales_for_unknown_product_are_rejected(client):
 
 
 def test_csv_backfill_records_sales_only(client):
-    product_id = make_product(client, code="WHI001", current_stock=100)
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\nWHI001,2024-01-02,5\n"
+    product_id = make_product(client, code="DRK001", current_stock=100)
+    csv = "product_code,date,quantity\nDRK001,2024-01-01,25\nDRK001,2024-01-02,5\n"
     response = upload_csv(client, csv, "backfill")
     assert response.status_code == 200, response.text
     assert response.json()["imported"] == 2
@@ -167,8 +167,8 @@ def test_csv_backfill_records_sales_only(client):
 
 
 def test_csv_record_writes_a_stock_out_per_sale_on_its_shop_day(client):
-    product_id = make_product(client, code="WHI001", current_stock=100)
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,25\nWHI001,2024-01-02,5\n"
+    product_id = make_product(client, code="DRK001", current_stock=100)
+    csv = "product_code,date,quantity\nDRK001,2024-01-01,25\nDRK001,2024-01-02,5\n"
     response = upload_csv(client, csv, "record")
     assert response.status_code == 200, response.text
     assert client.get(f"/api/products/{product_id}").json()["current_stock"] == 70
@@ -179,15 +179,15 @@ def test_csv_record_writes_a_stock_out_per_sale_on_its_shop_day(client):
 
 
 def test_csv_upload_is_all_or_nothing(client):
-    product_id = make_product(client, code="WHI001", current_stock=100)
+    product_id = make_product(client, code="DRK001", current_stock=100)
     tomorrow = (shop_today() + timedelta(days=1)).isoformat()
     csv = (
         "product_code,date,quantity\n"
-        "WHI001,2024-01-01,25\n"
+        "DRK001,2024-01-01,25\n"
         "NOPE,2024-01-01,30\n"
-        "WHI001,01/02/2024,5\n"
-        f"WHI001,{tomorrow},5\n"
-        "WHI001,2024-01-03,-2\n"
+        "DRK001,01/02/2024,5\n"
+        f"DRK001,{tomorrow},5\n"
+        "DRK001,2024-01-03,-2\n"
     )
     response = upload_csv(client, csv, "backfill")
     assert response.status_code == 400
@@ -199,8 +199,8 @@ def test_csv_upload_is_all_or_nothing(client):
 
 
 def test_csv_record_cannot_take_stock_below_zero(client):
-    product_id = make_product(client, code="WHI001", current_stock=10)
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,6\nWHI001,2024-01-02,6\n"
+    product_id = make_product(client, code="DRK001", current_stock=10)
+    csv = "product_code,date,quantity\nDRK001,2024-01-01,6\nDRK001,2024-01-02,6\n"
     response = upload_csv(client, csv, "record")
     assert response.status_code == 400
     assert "only 10 on hand" in response.json()["detail"]
@@ -209,14 +209,14 @@ def test_csv_record_cannot_take_stock_below_zero(client):
 
 
 def test_csv_upload_needs_a_valid_mode(client):
-    make_product(client, code="WHI001")
-    csv = "product_code,date,quantity\nWHI001,2024-01-01,1\n"
+    make_product(client, code="DRK001")
+    csv = "product_code,date,quantity\nDRK001,2024-01-01,1\n"
     assert client.post("/api/sales/upload", files={"file": ("s.csv", csv, "text/csv")}).status_code == 422
     assert upload_csv(client, csv, "import").status_code == 422
 
 
 def test_csv_upload_requires_columns(client):
-    csv = "code,day,qty\nWHI001,2024-01-01,25\n"
+    csv = "code,day,qty\nDRK001,2024-01-01,25\n"
     response = upload_csv(client, csv, "backfill")
     assert response.status_code == 400
     assert "product_code" in response.json()["detail"]

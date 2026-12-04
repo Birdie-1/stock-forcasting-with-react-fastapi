@@ -105,7 +105,7 @@ def test_forecast_basis_from_ten_sales():
 
 
 def test_falls_back_to_history_when_every_arima_fit_fails(monkeypatch):
-    monkeypatch.setattr(inventory, "fit_best_arima", lambda series: None)
+    monkeypatch.setattr(inventory, "fit_best_arima", lambda series, **kwargs: None)
     policy = compute_inventory_policy(PRODUCT, sales_ending([10] * 12), THROUGH)
     assert policy.basis == "history"
     assert (policy.reorder_point, policy.eoq) == (70, 428)
@@ -163,3 +163,34 @@ def test_no_usable_fit_falls_back_to_history(monkeypatch):
     policy = compute_inventory_policy(PRODUCT, sales_ending([10] * 12), THROUGH)
     assert policy.basis == "history"
     assert policy.reorder_point == 70
+
+
+def test_preferred_orders_skip_the_grid_search(monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    import forecasting
+
+    series = pd.Series(np.tile([8.0, 12, 10, 9, 11, 13, 7], 8))
+    fitted = []
+    real_fit = forecasting.fit_arima
+    monkeypatch.setattr(forecasting, "fit_arima", lambda s, order: fitted.append(order) or real_fit(s, order))
+
+    model = forecasting.fit_best_arima(series, preferred_orders=[(1, 0, 1)])
+    assert model.order == (1, 0, 1)
+    assert fitted == [(1, 0, 1)]
+
+
+def test_unusable_preferred_orders_fall_back_to_the_grid_search(monkeypatch):
+    import numpy as np
+    import pandas as pd
+
+    import forecasting
+
+    series = pd.Series(np.tile([8.0, 12, 10, 9, 11, 13, 7], 8))
+    real_fit = forecasting.fit_arima
+    monkeypatch.setattr(forecasting, "fit_arima",
+                        lambda s, order: None if order == (3, 2, 3) else real_fit(s, order))
+
+    model = forecasting.fit_best_arima(series, preferred_orders=[(3, 2, 3)])
+    assert model is not None and model.order != (3, 2, 3)

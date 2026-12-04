@@ -30,7 +30,7 @@ def cached_policy(product_id):
 
 def test_same_sales_on_later_dates_reuse_the_policy(client, tmp_path, monkeypatch):
     """The demo seed shifts its dates every day; the policy must carry over unchanged."""
-    product_id = make_product(client, code="WHI001")
+    product_id = make_product(client, code="DRK001")
     three_days_ago = last_complete_shop_day() - timedelta(days=3)
     add_daily_sales(client, product_id, PATTERN, end=three_days_ago)
     with monkeypatch.context() as patch:  # export as if today were three days ago
@@ -93,3 +93,68 @@ def test_changed_inputs_are_not_loaded(client, tmp_path):
 def test_missing_file_loads_nothing(client, tmp_path):
     with connection() as conn:
         assert demo_policies.load_policies(conn, tmp_path / "missing.json") == 0
+
+
+def test_changed_demand_refits_only_the_saved_arima_order(client, tmp_path, monkeypatch):
+    """The calendar-based seed differs every day: reuse the saved order instead of a grid search."""
+    product_id = make_product(client, code="DRK001")
+    add_daily_sales(client, product_id, PATTERN)
+    export_to(tmp_path / "p.json")
+    saved_order = tuple(json.loads((tmp_path / "p.json").read_text())["DRK001"]["arima_order"])
+
+    clear_cache()
+    with connection() as conn:  # a later seed: same Product, different quantities
+        conn.execute("UPDATE sales_history SET quantity = quantity + 1 WHERE id % 3 = 0")
+        conn.commit()
+
+        import forecasting
+        fitted = []
+        real_fit = forecasting.fit_arima
+        monkeypatch.setattr(forecasting, "fit_arima", lambda series, order: fitted.append(order) or real_fit(series, order))
+        assert demo_policies.load_policies(conn, tmp_path / "p.json") == 1
+
+    assert fitted == [saved_order]  # one fit, no grid search
+    loaded = cached_policy(product_id)
+    assert loaded["basis"] == "forecast"
+    assert (loaded["arima_p"], loaded["arima_d"], loaded["arima_q"]) == saved_order
+    assert loaded["demand_through"] == last_complete_shop_day().isoformat()
+
+
+def fake_populate(conn, end):
+    """One Product whose quantities depend on the end date, like the calendar-based seed."""
+    cursor = conn.execute(
+        "INSERT INTO products (code, name, unit_cost, ordering_cost, holding_cost_percentage, lead_time_days) "
+        "VALUES ('DRK001', 'Water', 5, 120, 0.25, 2)"
+    )
+    shift = end.toordinal() % 7
+    quantities = PATTERN[shift:] + PATTERN[:shift]
+    conn.executemany(
+        "INSERT INTO sales_history (product_id, sale_date, quantity) VALUES (?, ?, ?)",
+        [(cursor.lastrowid, (end - timedelta(days=len(quantities) - 1 - i)).isoformat(), q)
+         for i, q in enumerate(quantities)],
+    )
+    conn.commit()
+
+
+def test_build_saves_a_variant_per_upcoming_day_and_a_later_start_reuses_it(client, tmp_path, monkeypatch):
+    import scripts.generate_mock_data
+    monkeypatch.setattr(scripts.generate_mock_data, "populate", fake_populate)
+    demo_policies.build(tmp_path / "p.json", days=3)
+
+    saved = json.loads((tmp_path / "p.json").read_text())["DRK001"]
+    assert len(saved["variants"]) == 3
+    assert saved["arima_order"] is not None
+
+    two_days_later = last_complete_shop_day() + timedelta(days=2)
+    monkeypatch.setattr(demo_policies, "last_complete_shop_day", lambda: two_days_later)
+    with connection() as conn:  # a container starting two days after the build
+        fake_populate(conn, two_days_later)
+        product_id = conn.execute("SELECT id FROM products WHERE code = 'DRK001'").fetchone()[0]
+        computed = []
+        monkeypatch.setattr(demo_policies, "compute_inventory_policy", lambda *a, **k: computed.append(a))
+        assert demo_policies.load_policies(conn, tmp_path / "p.json") == 1
+
+    assert computed == []  # matched a saved variant: no ARIMA at startup
+    loaded = cached_policy(product_id)
+    assert loaded["demand_through"] == two_days_later.isoformat()
+    assert loaded["basis"] == "forecast"

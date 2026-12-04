@@ -83,8 +83,12 @@ class InventoryPolicy:
         return body
 
 
-def compute_inventory_policy(product: dict, sales: list[dict], through: date) -> InventoryPolicy:
-    """Build a Product's Inventory Policy from its Sales up to and including `through`."""
+def compute_inventory_policy(product: dict, sales: list[dict], through: date,
+                             preferred_orders: list[tuple[int, int, int]] | None = None) -> InventoryPolicy:
+    """Build a Product's Inventory Policy from its Sales up to and including `through`.
+
+    `preferred_orders` is passed to `fit_best_arima`: try these ARIMA orders before a grid search.
+    """
     lead_time = product["lead_time_days"] or 0
     horizon = planning_horizon(lead_time)
     series = daily_demand(sales, through)
@@ -115,7 +119,7 @@ def compute_inventory_policy(product: dict, sales: list[dict], through: date) ->
         )
 
     if len(sales_used) >= MIN_SALES_FOR_FORECAST:
-        model = fit_best_arima(series)
+        model = fit_best_arima(series, preferred_orders=preferred_orders)
         if model is not None:
             values, intervals = model.forecast(max(horizon, FORECAST_CACHE_DAYS))
             planned = values[:horizon]

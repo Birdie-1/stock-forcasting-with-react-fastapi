@@ -5,11 +5,11 @@ import { uploadFile } from '../services/api';
 import { downloadCsv } from '../lib/download';
 import { Spinner } from '../components/ui/Spinner';
 
-const TEMPLATE_CSV = 'product_code,date,quantity\nWHI001,2024-01-01,25\nVOD001,2024-01-01,30\n';
+const TEMPLATE_CSV = 'product_code,date,quantity\nDRK001,2026-01-05,72\nFOD001,2026-01-05,48\n';
 const EXAMPLE_CSV = `product_code,date,quantity
-WHI001,2024-01-01,25
-VOD001,2024-01-01,30
-BEE001,2024-01-02,85`;
+DRK001,2026-01-05,72
+FOD001,2026-01-05,48
+SNK001,2026-01-06,15`;
 
 const UPLOAD_MODES = [
   {
