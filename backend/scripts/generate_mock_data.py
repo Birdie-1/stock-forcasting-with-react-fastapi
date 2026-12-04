@@ -1,25 +1,230 @@
-"""Reset the database and fill it with mock Products, Sales and transactions.
+"""Reset the database and fill it with a neighbourhood minimart's Products, Sales and stock movements.
 
 Run from backend/:  python -m scripts.generate_mock_data
 
 Sales always end yesterday (Bangkok time), so the data never goes stale: re-run
 the script, or start the API with SEED_DEMO_DATA=1, and the charts start from today.
+
+Demand follows the real calendar, so the charts line up with what a Thai shop
+owner would expect:
+- weekends sell more (office drinks such as canned coffee sell less),
+- drinks peak in the hot season (March to May, highest in April),
+  instant noodles and raincoats in the rainy season (June to October),
+- school milk drops during school holidays (April to mid-May, and October),
+- instant noodles and canned fish sell more in the last days of the month,
+  household goods in the first days after payday,
+- Songkran and New Year add a bump for drinks and snacks.
+Daily quantities are Poisson draws around that pattern, with some extra spread.
+
+Older Sales are a Sales Backfill (no Stock-outs). The last RECORDED_DAYS are
+simulated day by day: each day's Sales are a Stock-out, deliveries arrive as
+Stock-ins a lead time after the shop reorders, and On-hand Stock is whatever
+that leaves. Transactions, Sales and stock therefore tell the same story.
 """
-import random
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta, timezone
 
 import numpy as np
+import pandas as pd
 
 import db
-from shopday import shop_now
+from shopday import SHOP_TIMEZONE, shop_now
 
 RANDOM_SEED = 42
+HISTORY_DAYS = 3 * 365
+RECORDED_DAYS = 30            # the most recent days, recorded as Stock-outs
+DISPERSION = 25               # Gamma shape behind the Poisson draws: lower = more spread
+SALES_NOTE = "ขายหน้าร้าน (สรุปยอดรายวัน)"
+DELIVERY_NOTE = "รับสินค้าจากผู้จัดจำหน่าย"
+SALES_HOUR = 20               # Bangkok time the day's Stock-out is recorded
+DELIVERY_HOUR = 9             # Bangkok time a delivery is received
+
+
+@dataclass
+class MockProduct:
+    code: str
+    name: str
+    category: str
+    unit: str
+    unit_cost: float
+    ordering_cost: float
+    holding_cost_percentage: float
+    lead_time_days: int
+    base_demand: float        # units per day before any calendar effect
+    trend: float = 0.0        # growth per year, e.g. 0.1 = +10% a year
+    effects: dict = field(default_factory=dict)
+    forgot_to_reorder: bool = False  # the demo's cautionary tale: runs out on the last day
+
+
+# effects (each optional):
+#   weekend:   how strongly the shop's weekend pattern applies (1 = fully, 0 = flat)
+#   office:    True for drinks bought on the way to work: weekdays up, weekends down
+#   hot:       extra demand at the peak of the hot season (0.4 = +40% in mid-April)
+#   rainy:     extra demand at the peak of the rainy season
+#   school:    demand multiplier during school holidays (0.6 = -40%)
+#   month_end: extra demand on the 25th to the last day of the month
+#   payday:    extra demand on the 1st to the 5th
+#   songkran:  extra demand on 12-16 April
+#   new_year:  extra demand from 29 December to 1 January
+PRODUCTS = [
+    MockProduct("DRK001", "น้ำดื่ม 600 มล.", "เครื่องดื่ม", "ขวด", 4.5, 120, 0.25, 2, 70, 0.05,
+                {"weekend": 0.6, "hot": 0.45, "songkran": 0.6, "new_year": 0.2}),
+    MockProduct("DRK002", "น้ำอัดลม รสโคล่า 325 มล.", "เครื่องดื่ม", "กระป๋อง", 11, 150, 0.20, 3, 28, 0.02,
+                {"weekend": 1.0, "hot": 0.35, "songkran": 0.4, "new_year": 0.5}),
+    MockProduct("DRK003", "ชาเขียวพร้อมดื่ม 500 มล.", "เครื่องดื่ม", "ขวด", 14, 150, 0.20, 3, 24, 0.12,
+                {"weekend": 0.7, "hot": 0.30, "songkran": 0.3}),
+    MockProduct("DRK004", "กาแฟกระป๋อง 180 มล.", "เครื่องดื่ม", "กระป๋อง", 10.5, 150, 0.20, 4, 22, 0.04,
+                {"office": True, "hot": 0.10}),
+    MockProduct("DRK005", "นม UHT รสจืด 225 มล.", "เครื่องดื่ม", "กล่อง", 8.5, 150, 0.25, 3, 20, 0.0,
+                {"office": True, "school": 0.6}),
+    MockProduct("SNK001", "มันฝรั่งทอดกรอบ 48 ก.", "ขนมขบเคี้ยว", "ถุง", 17, 200, 0.20, 5, 14, 0.06,
+                {"weekend": 1.2, "new_year": 0.6, "songkran": 0.2}),
+    MockProduct("FOD001", "บะหมี่กึ่งสำเร็จรูป รสต้มยำกุ้ง", "อาหารแห้ง", "ซอง", 5.2, 200, 0.18, 5, 50, 0.03,
+                {"weekend": 0.4, "rainy": 0.20, "month_end": 0.30}),
+    MockProduct("FOD002", "ปลากระป๋องในซอสมะเขือเทศ 155 ก.", "อาหารแห้ง", "กระป๋อง", 14, 200, 0.18, 7, 9, 0.02,
+                {"rainy": 0.10, "month_end": 0.30}),
+    MockProduct("FOD003", "ข้าวหอมมะลิ 5 กก.", "อาหารแห้ง", "ถุง", 170, 300, 0.15, 7, 3.5, 0.0,
+                {"payday": 0.40}, forgot_to_reorder=True),
+    MockProduct("PER001", "ยาสีฟัน 150 ก.", "ของใช้ส่วนตัว", "หลอด", 42, 250, 0.20, 10, 4.5, 0.03,
+                {"payday": 0.30}),
+    MockProduct("PER002", "แชมพู 170 มล.", "ของใช้ส่วนตัว", "ขวด", 62, 250, 0.20, 10, 3.5, 0.05,
+                {"payday": 0.30, "hot": 0.10}),
+    MockProduct("PER003", "สบู่ก้อน 70 ก.", "ของใช้ส่วนตัว", "ก้อน", 11, 250, 0.20, 10, 9, 0.0,
+                {"payday": 0.25, "hot": 0.20}),
+    MockProduct("HOM001", "กระดาษทิชชู่ แพ็ค 6 ม้วน", "ของใช้ในบ้าน", "แพ็ค", 52, 250, 0.25, 7, 6, 0.04,
+                {"payday": 0.30, "weekend": 0.3}),
+    MockProduct("HOM002", "ผงซักฟอก 800 ก.", "ของใช้ในบ้าน", "ถุง", 48, 250, 0.20, 7, 5, 0.02,
+                {"payday": 0.30, "rainy": 0.10}),
+    MockProduct("SEA001", "เสื้อกันฝนแบบพกพา", "ของใช้ตามฤดูกาล", "ตัว", 30, 200, 0.25, 14, 0.4, 0.03,
+                {"rainy": 7.0, "weekend": 0.3}),
+]
+
+# Mon .. Sun. A neighbourhood shop sells most on Friday evening and the weekend.
+WEEKEND_PATTERN = np.array([1.0, 0.95, 0.95, 1.0, 1.1, 1.25, 1.15])
+OFFICE_PATTERN = np.array([1.1, 1.1, 1.1, 1.1, 1.05, 0.75, 0.7])
+HOT_PEAK_DAY, HOT_WIDTH = 105, 35        # mid-April
+RAINY_PEAK_DAY, RAINY_WIDTH = 230, 55    # mid-August
+
+
+def _seasonal_bump(day_of_year: np.ndarray, peak: int, width: int) -> np.ndarray:
+    """1 at the peak day, falling smoothly to 0, wrapping around the year end."""
+    distance = np.abs(day_of_year - peak)
+    distance = np.minimum(distance, 365 - distance)
+    return np.exp(-((distance / width) ** 2))
+
+
+def _school_holiday(days: pd.DatetimeIndex) -> np.ndarray:
+    """April to 15 May, and October: the Thai school holidays."""
+    month, day = days.month.to_numpy(), days.day.to_numpy()
+    return (month == 4) | ((month == 5) & (day <= 15)) | (month == 10)
+
+
+def calendar_multiplier(product: MockProduct, days: pd.DatetimeIndex) -> np.ndarray:
+    """How much the calendar scales a Product's base Demand on each day."""
+    e = product.effects
+    weekday = days.weekday.to_numpy()
+    month, day = days.month.to_numpy(), days.day.to_numpy()
+    doy = days.dayofyear.to_numpy()
+
+    if e.get("office"):
+        m = OFFICE_PATTERN[weekday].copy()
+    else:
+        m = 1 + e.get("weekend", 0.0) * (WEEKEND_PATTERN[weekday] - 1)
+
+    m *= 1 + e.get("hot", 0.0) * _seasonal_bump(doy, HOT_PEAK_DAY, HOT_WIDTH)
+    m *= 1 + e.get("rainy", 0.0) * _seasonal_bump(doy, RAINY_PEAK_DAY, RAINY_WIDTH)
+    if "school" in e:
+        m *= np.where(_school_holiday(days), e["school"], 1.0)
+    m *= 1 + e.get("month_end", 0.0) * (day >= 25)
+    m *= 1 + e.get("payday", 0.0) * (day <= 5)
+    m *= 1 + e.get("songkran", 0.0) * ((month == 4) & (day >= 12) & (day <= 16))
+    m *= 1 + e.get("new_year", 0.0) * (((month == 12) & (day >= 29)) | ((month == 1) & (day == 1)))
+    return m
+
+
+def expected_demand(product: MockProduct, days: pd.DatetimeIndex) -> np.ndarray:
+    years = np.arange(len(days)) / 365
+    return product.base_demand * (1 + product.trend * years) * calendar_multiplier(product, days)
+
+
+def expected_demand_by_code(end: date) -> dict[str, pd.Series]:
+    """The noise-free Demand pattern each Product's Sales are drawn around, for the seed ending on `end`.
+
+    The backtest uses it as the best possible forecast: whatever error is left is pure noise.
+    """
+    days = pd.date_range(end - timedelta(days=HISTORY_DAYS - 1), end, freq="D")
+    return {product.code: pd.Series(expected_demand(product, days), index=days) for product in PRODUCTS}
+
+
+def simulate_demand(product: MockProduct, days: pd.DatetimeIndex, rng: np.random.Generator) -> np.ndarray:
+    """Daily quantities: Poisson around the expected Demand, with Gamma-distributed extra spread."""
+    expected = expected_demand(product, days)
+    spread = rng.gamma(DISPERSION, 1 / DISPERSION, len(days))
+    return rng.poisson(expected * spread)
+
+
+def _reorder_rule(product: MockProduct, recent: np.ndarray) -> tuple[float, int]:
+    """The shop's own rule of thumb (not the app's policy): reorder point and order size."""
+    mean, std = float(recent.mean()), float(recent.std())
+    lead = product.lead_time_days
+    reorder_point = mean * lead + 1.65 * std * np.sqrt(lead)
+    holding = product.unit_cost * product.holding_cost_percentage
+    order_size = max(1, round(np.sqrt(2 * mean * 365 * product.ordering_cost / holding)))
+    return reorder_point, order_size
+
+
+@dataclass
+class StockRun:
+    sales: np.ndarray          # quantities actually sold (capped by stock)
+    stock_outs: list           # (day index, quantity)
+    deliveries: list           # (day index, quantity)
+    final_stock: int
+
+
+def simulate_stock(product: MockProduct, demand: np.ndarray, rng: np.random.Generator) -> StockRun:
+    """Run the last RECORDED_DAYS: sell, receive deliveries, reorder at the rule-of-thumb point.
+
+    A day's Sales can't exceed what is on the shelf; the rest is lost, as in a real shop.
+    A Product the owner forgot to reorder starts with exactly enough for the window
+    and sells its last unit yesterday, so it shows up as Out of Stock.
+    """
+    start = len(demand) - RECORDED_DAYS
+    reorder_point, order_size = _reorder_rule(product, demand[max(0, start - 60):start])
+    if product.forgot_to_reorder:
+        reorder_point, stock = -1, int(demand[start:].sum())
+    else:
+        stock = round(reorder_point + order_size * rng.uniform(0.2, 1.0))
+    arrivals: dict[int, int] = {}
+    sales = demand.copy()
+    stock_outs, deliveries = [], []
+
+    for i in range(start, len(demand)):
+        if i in arrivals:
+            received = arrivals.pop(i)
+            stock += received
+            deliveries.append((i, received))
+        sold = min(int(demand[i]), stock)
+        sales[i] = sold
+        stock -= sold
+        if sold:
+            stock_outs.append((i, sold))
+        on_order = sum(arrivals.values())
+        if stock + on_order <= reorder_point:
+            arrivals[i + product.lead_time_days] = order_size
+
+    return StockRun(sales, stock_outs, deliveries, stock)
+
+
+def _utc(day: date, hour: int) -> str:
+    local = datetime.combine(day, time(hour), tzinfo=SHOP_TIMEZONE)
+    return local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 def reset_database():
     """Drop every table and recreate the schema. Returns an open connection."""
     conn = db.connect()
     conn.executescript("""
+        DROP TABLE IF EXISTS policy_forecasts;
         DROP TABLE IF EXISTS inventory_policies;
         DROP TABLE IF EXISTS transactions;
         DROP TABLE IF EXISTS sales_history;
@@ -29,348 +234,47 @@ def reset_database():
     return conn
 
 
-def generate_seasonal_pattern(base_demand, num_days, trend=0.0, seasonality_strength=0.3):
-    """Generate sales with trend and seasonality"""
-    days = np.arange(num_days)
-    
-    # Trend component
-    trend_component = base_demand + (trend * days / 365)
-    
-    # Seasonal component (yearly cycle)
-    seasonal_component = seasonality_strength * base_demand * np.sin(2 * np.pi * days / 365)
-    
-    # Weekly pattern (weekends vs weekdays)
-    weekly_pattern = np.array([1.2 if i % 7 in [5, 6] else 1.0 for i in range(num_days)])
-    
-    # Random noise
-    noise = np.random.normal(0, base_demand * 0.15, num_days)
-    
-    # Combine components
-    sales = (trend_component + seasonal_component) * weekly_pattern + noise
-    sales = np.maximum(sales, 0)  # No negative sales
-    
-    return np.round(sales).astype(int)
+def populate(conn, end: date | None = None) -> None:
+    """Fill an empty schema with the minimart's Products, Sales and recent stock movements.
 
-def initial_stock(product):
-    """On-hand Stock worth 0.8x-3.5x of demand over the Lead Time.
-
-    Roughly a third of products land at or below their Reorder Point, so the
-    dashboard shows a mix of healthy and reorder items instead of all red.
+    Sales end on `end` (default: yesterday). Seeded, so the same `end` always
+    produces the same data.
     """
-    lead_time_demand = product['base_demand'] * product['lead_time_days']
-    return round(lead_time_demand * random.uniform(0.8, 3.5))
+    rng = np.random.default_rng(RANDOM_SEED)
+    end = end or shop_now().date() - timedelta(days=1)
+    days = pd.date_range(end - timedelta(days=HISTORY_DAYS - 1), end, freq="D")
 
+    for product in PRODUCTS:
+        demand = simulate_demand(product, days, rng)
+        run = simulate_stock(product, demand, rng)
 
-def insert_products(conn):
-    """Insert alcohol products"""
-    products = [
-        # Whiskey
-        {
-            'code': 'WHI001',
-            'name': 'Johnnie Walker Black Label 750ml',
-            'category': 'Whiskey',
-            'unit': 'ขวด',
-            'unit_cost': 1200.0,
-            'ordering_cost': 800.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 14,
-            'base_demand': 25,
-            'trend': 2.0,
-            'seasonality': 0.4
-        },
-        {
-            'code': 'WHI002',
-            'name': 'Chivas Regal 12 Years 700ml',
-            'category': 'Whiskey',
-            'unit': 'ขวด',
-            'unit_cost': 1500.0,
-            'ordering_cost': 800.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 14,
-            'base_demand': 18,
-            'trend': 1.0,
-            'seasonality': 0.3
-        },
-        {
-            'code': 'WHI003',
-            'name': 'Jack Daniels 750ml',
-            'category': 'Whiskey',
-            'unit': 'ขวด',
-            'unit_cost': 1100.0,
-            'ordering_cost': 800.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 10,
-            'base_demand': 30,
-            'trend': 3.0,
-            'seasonality': 0.35
-        },
-        # Vodka
-        {
-            'code': 'VOD001',
-            'name': 'Absolut Vodka 750ml',
-            'category': 'Vodka',
-            'unit': 'ขวด',
-            'unit_cost': 800.0,
-            'ordering_cost': 600.0,
-            'holding_cost_percentage': 0.18,
-            'lead_time_days': 10,
-            'base_demand': 35,
-            'trend': 1.5,
-            'seasonality': 0.25
-        },
-        {
-            'code': 'VOD002',
-            'name': 'Smirnoff Red 750ml',
-            'category': 'Vodka',
-            'unit': 'ขวด',
-            'unit_cost': 600.0,
-            'ordering_cost': 500.0,
-            'holding_cost_percentage': 0.18,
-            'lead_time_days': 7,
-            'base_demand': 45,
-            'trend': 2.0,
-            'seasonality': 0.2
-        },
-        # Rum
-        {
-            'code': 'RUM001',
-            'name': 'Bacardi Superior 750ml',
-            'category': 'Rum',
-            'unit': 'ขวด',
-            'unit_cost': 700.0,
-            'ordering_cost': 600.0,
-            'holding_cost_percentage': 0.18,
-            'lead_time_days': 10,
-            'base_demand': 28,
-            'trend': 1.0,
-            'seasonality': 0.4
-        },
-        {
-            'code': 'RUM002',
-            'name': 'Captain Morgan Spiced 750ml',
-            'category': 'Rum',
-            'unit': 'ขวด',
-            'unit_cost': 750.0,
-            'ordering_cost': 600.0,
-            'holding_cost_percentage': 0.18,
-            'lead_time_days': 12,
-            'base_demand': 22,
-            'trend': 0.5,
-            'seasonality': 0.3
-        },
-        # Beer
-        {
-            'code': 'BEE001',
-            'name': 'Heineken 330ml (ลัง 24 ขวด)',
-            'category': 'Beer',
-            'unit': 'ลัง',
-            'unit_cost': 450.0,
-            'ordering_cost': 400.0,
-            'holding_cost_percentage': 0.15,
-            'lead_time_days': 5,
-            'base_demand': 80,
-            'trend': 5.0,
-            'seasonality': 0.5
-        },
-        {
-            'code': 'BEE002',
-            'name': 'Singha 330ml (ลัง 24 ขวด)',
-            'category': 'Beer',
-            'unit': 'ลัง',
-            'unit_cost': 400.0,
-            'ordering_cost': 400.0,
-            'holding_cost_percentage': 0.15,
-            'lead_time_days': 3,
-            'base_demand': 100,
-            'trend': 8.0,
-            'seasonality': 0.45
-        },
-        {
-            'code': 'BEE003',
-            'name': 'Chang 320ml (ลัง 24 ขวด)',
-            'category': 'Beer',
-            'unit': 'ลัง',
-            'unit_cost': 380.0,
-            'ordering_cost': 400.0,
-            'holding_cost_percentage': 0.15,
-            'lead_time_days': 3,
-            'base_demand': 90,
-            'trend': 6.0,
-            'seasonality': 0.4
-        },
-        # Wine
-        {
-            'code': 'WIN001',
-            'name': 'Yellow Tail Shiraz 750ml',
-            'category': 'Wine',
-            'unit': 'ขวด',
-            'unit_cost': 350.0,
-            'ordering_cost': 500.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 15,
-            'base_demand': 15,
-            'trend': 1.5,
-            'seasonality': 0.35
-        },
-        {
-            'code': 'WIN002',
-            'name': 'Casillero del Diablo Cabernet 750ml',
-            'category': 'Wine',
-            'unit': 'ขวด',
-            'unit_cost': 500.0,
-            'ordering_cost': 500.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 15,
-            'base_demand': 12,
-            'trend': 0.8,
-            'seasonality': 0.3
-        },
-        # Liqueur
-        {
-            'code': 'LIQ001',
-            'name': 'Baileys Irish Cream 750ml',
-            'category': 'Liqueur',
-            'unit': 'ขวด',
-            'unit_cost': 900.0,
-            'ordering_cost': 600.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 12,
-            'base_demand': 20,
-            'trend': 1.0,
-            'seasonality': 0.5
-        },
-        {
-            'code': 'LIQ002',
-            'name': 'Jägermeister 700ml',
-            'category': 'Liqueur',
-            'unit': 'ขวด',
-            'unit_cost': 950.0,
-            'ordering_cost': 600.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 12,
-            'base_demand': 16,
-            'trend': 0.5,
-            'seasonality': 0.3
-        },
-        # Gin
-        {
-            'code': 'GIN001',
-            'name': 'Bombay Sapphire 750ml',
-            'category': 'Gin',
-            'unit': 'ขวด',
-            'unit_cost': 1000.0,
-            'ordering_cost': 700.0,
-            'holding_cost_percentage': 0.20,
-            'lead_time_days': 12,
-            'base_demand': 18,
-            'trend': 2.0,
-            'seasonality': 0.25
-        }
-    ]
-    
-    cursor = conn.cursor()
-    product_ids = []
-    
-    for product in products:
-        cursor.execute("""
-            INSERT INTO products (code, name, category, unit, unit_cost, 
-                                ordering_cost, holding_cost_percentage, 
-                                lead_time_days, current_stock)
+        cursor = conn.execute(
+            """
+            INSERT INTO products (code, name, category, unit, unit_cost, ordering_cost,
+                                  holding_cost_percentage, lead_time_days, current_stock)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """, (
-            product['code'], product['name'], product['category'], 
-            product['unit'], product['unit_cost'], product['ordering_cost'],
-            product['holding_cost_percentage'], product['lead_time_days'],
-            initial_stock(product)
-        ))
-        product_ids.append((cursor.lastrowid, product))
-    
-    conn.commit()
-    return product_ids
-
-def generate_sales_data(conn, product_ids, months=36):
-    """Generate `months` of daily sales, the last one dated yesterday."""
-    cursor = conn.cursor()
-
-    end_date = shop_now().date() - timedelta(days=1)
-    num_days = months * 30
-    start_date = end_date - timedelta(days=num_days - 1)
-    
-    for product_id, product_info in product_ids:
-        # Generate sales pattern
-        sales = generate_seasonal_pattern(
-            base_demand=product_info['base_demand'],
-            num_days=num_days,
-            trend=product_info['trend'],
-            seasonality_strength=product_info['seasonality']
+            """,
+            (product.code, product.name, product.category, product.unit, product.unit_cost,
+             product.ordering_cost, product.holding_cost_percentage, product.lead_time_days,
+             run.final_stock),
         )
-        
-        # Insert daily sales
-        current_date = start_date
-        for i in range(num_days):
-            if sales[i] > 0:  # Only insert non-zero sales
-                cursor.execute("""
-                    INSERT INTO sales_history (product_id, sale_date, quantity)
-                    VALUES (?, ?, ?)
-                """, (product_id, current_date.strftime('%Y-%m-%d'), int(sales[i])))
-            
-            current_date += timedelta(days=1)
-    
-    conn.commit()
-    print(f"Generated {num_days} days of sales data for {len(product_ids)} products")
+        product_id = cursor.lastrowid
 
-def generate_recent_transactions(conn, product_ids):
-    """Generate some recent transactions"""
-    cursor = conn.cursor()
-    
-    transaction_types = ['in', 'out']
-    notes = [
-        'รับเข้าจากผู้จัดจำหน่าย',
-        'จ่ายออกตามคำสั่งซื้อ',
-        'ตรวจนับสต๊อก - ปรับปรุง',
-        'รับคืนจากลูกค้า',
-        'จ่ายให้สาขา'
-    ]
-    
-    # Generate 50 random transactions in the last 30 days, none in the future.
-    # Stored in UTC like SQLite's CURRENT_TIMESTAMP; the frontend shows Bangkok time.
-    end_date = datetime.now(timezone.utc).replace(tzinfo=None)
-    start_date = end_date - timedelta(days=30)
-    window_minutes = 30 * 24 * 60
-
-    for _ in range(50):
-        product_id, _ = random.choice(product_ids)
-        trans_type = random.choice(transaction_types)
-        quantity = random.randint(10, 100)
-        trans_date = start_date + timedelta(minutes=random.randint(0, window_minutes))
-        note = random.choice(notes)
-        
-        cursor.execute("""
-            INSERT INTO transactions 
-            (product_id, transaction_type, quantity, transaction_date, note)
+        conn.executemany(
+            "INSERT INTO sales_history (product_id, sale_date, quantity) VALUES (?, ?, ?)",
+            [(product_id, day.date().isoformat(), int(q)) for day, q in zip(days, run.sales) if q > 0],
+        )
+        movements = [(i, "out", q, SALES_HOUR, SALES_NOTE) for i, q in run.stock_outs]
+        movements += [(i, "in", q, DELIVERY_HOUR, DELIVERY_NOTE) for i, q in run.deliveries]
+        conn.executemany(
+            """
+            INSERT INTO transactions (product_id, transaction_type, quantity, transaction_date, note)
             VALUES (?, ?, ?, ?, ?)
-        """, (product_id, trans_type, quantity, trans_date.strftime('%Y-%m-%d %H:%M:%S'), note))
-    
+            """,
+            [(product_id, kind, int(q), _utc(days[i].date(), hour), note)
+             for i, kind, q, hour, note in movements],
+        )
     conn.commit()
-    print("Generated 50 recent transactions")
-
-def populate(conn):
-    """Fill an empty schema with mock Products, Sales and transactions.
-
-    Seeded, so every run produces the same shape of data relative to today.
-    """
-    random.seed(RANDOM_SEED)
-    np.random.seed(RANDOM_SEED)
-
-    print("Inserting products...")
-    product_ids = insert_products(conn)
-    print(f"Inserted {len(product_ids)} products")
-
-    print("Generating 36 months of sales data...")
-    generate_sales_data(conn, product_ids, months=36)
-
-    print("Generating recent transactions...")
-    generate_recent_transactions(conn, product_ids)
 
 
 def seed_if_empty() -> bool:
@@ -392,17 +296,14 @@ def main():
     conn = reset_database()
     try:
         populate(conn)
-
-        print("\n✅ Mock data generation completed successfully!")
-        print(f"Database file: {db.database_path()}")
-
-        print("\nSummary:")
+        print(f"Mock data written to {db.database_path()}")
         for label, table in [("Products", "products"), ("Sales records", "sales_history"),
                              ("Transactions", "transactions")]:
             count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             print(f"  {label}: {count}")
     finally:
         conn.close()
+
 
 if __name__ == "__main__":
     main()

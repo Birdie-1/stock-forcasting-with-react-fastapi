@@ -69,23 +69,38 @@ def forecast_dates(through: date, days: int) -> list[str]:
     return [(through + timedelta(days=i + 2)).isoformat() for i in range(days)]
 
 
-def fit_best_arima(series: pd.Series, max_p=3, max_d=2, max_q=3) -> FittedModel | None:
+def fit_best_arima(series: pd.Series, max_p=3, max_d=2, max_q=3,
+                   preferred_orders: list[tuple[int, int, int]] | None = None) -> FittedModel | None:
     """Grid-search (p, d, q) and return the usable fit with the lowest AIC. None when there is none.
 
     The ADF test decides whether the series needs differencing: a stationary
     series only tries d=0, otherwise d ranges over 1..max_d.
+
+    With `preferred_orders` only those orders are fitted, and the full grid
+    search runs only if none of them gives a usable fit. The demo uses this to
+    skip the grid search on a slow CPU when it already knows a good order.
     """
     values = np.asarray(series, dtype=float)
-    d_range = range(0, 1) if _is_stationary(values) else range(1, max_d + 1)
+    if preferred_orders:
+        model = _best_usable(values, preferred_orders)
+        if model is not None:
+            return model
 
+    d_range = range(0, 1) if _is_stationary(values) else range(1, max_d + 1)
+    orders = [
+        order for order in itertools.product(range(max_p + 1), d_range, range(max_q + 1))
+        if not (order[0] == 0 and order[2] == 0)
+    ]
+    return _best_usable(values, orders)
+
+
+def _best_usable(values: np.ndarray, orders) -> FittedModel | None:
+    """Fit each order and return the usable one with the lowest AIC."""
     candidates = []
-    for order in itertools.product(range(max_p + 1), d_range, range(max_q + 1)):
-        p, _, q = order
-        if p == 0 and q == 0:
-            continue
-        result = fit_arima(values, order)
+    for order in orders:
+        result = fit_arima(values, tuple(order))
         if result is not None:
-            candidates.append(FittedModel(order, result))
+            candidates.append(FittedModel(tuple(order), result))
 
     for model in sorted(candidates, key=lambda m: m.result.aic):
         if is_usable(model, values):

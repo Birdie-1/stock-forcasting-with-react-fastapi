@@ -8,7 +8,7 @@
 
 ![Dashboard: products that need reordering, with Reorder Point and recommended order quantity](docs/screenshots/dashboard.png)
 
-A full-stack inventory system for a small liquor shop. It records stock movements and sales, forecasts each product's daily demand with ARIMA, and tells the owner **when to reorder (Reorder Point)** and **how much to order (EOQ)** so they neither run out nor tie up cash in excess stock.
+A full-stack inventory system for a small neighbourhood minimart (ร้านมินิมาร์ท). It records stock movements and sales, forecasts each product's daily demand with ARIMA, and tells the owner **when to reorder (Reorder Point)** and **how much to order (EOQ)** so they neither run out nor tie up cash in excess stock.
 
 ## The problem
 
@@ -25,6 +25,17 @@ The forecast feeds the reorder numbers directly: lead-time demand is the sum of 
 
 Every product gets one **Stock Status**, shared by all screens: *Out of Stock* (nothing on hand), *Reorder* (at or below the Reorder Point) or *Healthy*. The dashboard turns that into a short list of products to order, with the quantity.
 
+## The demo shop
+
+The live demo is a Thai minimart with 15 everyday products (drinking water, soft drinks, canned coffee, school milk, instant noodles, rice, toiletries, household goods, raincoats), about ฿4,300 of goods sold a day at cost and around ฿80,000 of stock on the shelves. [`scripts/generate_mock_data.py`](backend/scripts/generate_mock_data.py) generates 3 years of daily sales that follow the real calendar, so the charts show what a shop owner would expect:
+
+- drinks peak in the hot season (March to May, with a Songkran spike), noodles and raincoats in the rainy season
+- weekends sell more, except canned coffee and school milk, and school milk drops during school holidays
+- instant noodles and canned fish rise in the last days of the month, household goods right after payday
+- quantities are Poisson draws, so slow sellers have quiet days and zero days like a real shop
+
+The last 30 days are simulated day by day. Each day's sales are a stock-out in the transaction log, the shop reorders with its own rule of thumb, and deliveries arrive as stock-ins after the lead time. Sales, transactions and on-hand stock therefore tell one consistent story. One product, jasmine rice, was "forgotten" and runs out yesterday. That is the case the dashboard exists to catch.
+
 ![Forecasting page: EOQ, Safety Stock and Reorder Point cards from the ARIMA forecast, the forecast with its 95% confidence interval, the total cost curve and the sawtooth stock simulation](docs/screenshots/forecast.png)
 
 ## Is ARIMA worth it? A backtest
@@ -33,20 +44,21 @@ A forecast is only worth its complexity if it beats the simple rules a shop owne
 
 | Method | WAPE | Lead-time error | Folds where it beat ARIMA |
 |---|---:|---:|---:|
-| **ARIMA (the app's Forecast)** | **16.6%** | **8.0%** | — |
-| 28-day moving average | 18.3% | 8.7% | 15 / 60 |
-| Seasonal naive (same weekday last week) | 19.9% | 8.5% | 8 / 60 |
-| Naive (last day repeated) | 23.5% | 18.7% | 8 / 60 |
-| Historical mean (the app's fallback) | 30.5% | 28.5% | 7 / 60 |
+| **ARIMA (the app's Forecast)** | **24.9%** | **15.0%** | — |
+| Historical mean (the app's fallback) | 25.5% | 16.4% | 30 / 60 |
+| 28-day moving average | 26.0% | 18.1% | 24 / 60 |
+| Naive (last day repeated) | 32.5% | 41.8% | 13 / 60 |
+| Seasonal naive (same weekday last week) | 34.5% | 21.3% | 5 / 60 |
 
 *WAPE* is total absolute error ÷ total actual demand. *Lead-time error* is the error of total demand over each product's lead time, which is what the Reorder Point is built on. Full results per product: [`docs/backtest.md`](docs/backtest.md).
 
 What this shows:
 
-- **ARIMA wins, but not by much over a moving average.** It is best overall and beats the 28-day moving average in 45 of 60 folds. The demo data's built-in random noise alone is worth roughly 13% WAPE, so there is little room left for any method.
-- **The 95% interval is honest.** Actual demand fell inside ARIMA's 95% interval on 95.7% of days. Safety Stock is sized from the same forecast error, so it is neither padded nor thin.
-- **The fallback is the weak spot.** The plain historical mean over-forecasts by 28% because it ignores the sales trend. It only applies to products with fewer than 10 sales, but a recent-window average would be a better fallback.
-- **Caveat:** this is synthetic data with a known structure (trend, yearly cycle, weekend bump, noise). Real sales will have promotions, holidays and stock-outs, and the margins will look different.
+- **ARIMA is the best of the five, but only just.** Even a forecaster that knew the exact pattern the data was generated from would score 23.2% WAPE (the report computes this too), because most of the error is day-to-day randomness in small quantities. ARIMA gets within 2 points of that. The baselines can't do much worse either, except the ones that copy a single noisy day.
+- **It matters most where the Reorder Point is built.** Over the lead time ARIMA's error is 15.0%, against 16.4% for the historical mean and 18.1% for the moving average.
+- **The 95% interval is honest.** Actual demand fell inside ARIMA's 95% interval on 94.7% of days. Safety Stock is sized from the same forecast error, so it is neither padded nor thin.
+- **What it misses.** This ARIMA has no weekly or monthly seasonal terms, so it forecasts weekends and paydays as average days. A seasonal model (SARIMA, or calendar regressors) is the obvious next step.
+- **Caveat:** this is synthetic data. Real sales have promotions, price changes and competitors, and the margins will look different.
 
 Reproduce it with `python -m scripts.backtest` from `backend/` (about a minute on 8 cores). It seeds a throwaway copy of the demo data and never touches `inventory.db`.
 
@@ -110,7 +122,7 @@ cd stock-forcasting-with-react-fastapi
 cd backend
 python3 -m venv venv && source venv/bin/activate
 pip install -r requirements-dev.txt
-python -m scripts.generate_mock_data   # (re)creates inventory.db: 15 products, 3 years of daily sales ending yesterday
+python -m scripts.generate_mock_data   # (re)creates inventory.db: 15 minimart products, 3 years of daily sales ending yesterday
 python main.py
 
 # Frontend (another terminal)
@@ -148,7 +160,7 @@ All routes are under `/api`. Full interactive docs at `/docs`.
 
 ## Deployment
 
-The backend ships as a Docker image ([`backend/Dockerfile`](backend/Dockerfile)), since statsmodels and SciPy need a full Python environment. With `SEED_DEMO_DATA=1` (set in the image) the API fills an empty database with mock data on startup, so every deploy or restart of the free-tier demo comes up with fresh data that ends yesterday. The image build also precomputes that data's Inventory Policies and Forecasts (`scripts/demo_policies.py`), so a cold start on the 0.15-CPU free instance answers in about 25 s instead of spending minutes on ARIMA.
+The backend ships as a Docker image ([`backend/Dockerfile`](backend/Dockerfile)), since statsmodels and SciPy need a full Python environment. With `SEED_DEMO_DATA=1` (set in the image) the API fills an empty database with mock data on startup, so every deploy or restart of the free-tier demo comes up with fresh data that ends yesterday. Because the mock data follows the calendar, it is different every day, so the image build precomputes the Inventory Policies and Forecasts for each of the next 30 days (`scripts/demo_policies.py`, [ADR 0003](docs/adr/0003-demo-policies-per-day.md)). A cold start on the 0.15-CPU free instance answers in about 25 s instead of spending minutes on ARIMA. If the image is more than 30 days old, startup refits each product's saved ARIMA order instead of running a grid search, which takes about a minute and a half.
 
 The live demo runs exactly this setup: [frontend on Vercel](https://stock-forcasting-with-react-fastapi-eight.vercel.app), [API on Render](https://stock-forecasting-api-z8z8.onrender.com/docs). Both redeploy automatically on every push to `main`.
 

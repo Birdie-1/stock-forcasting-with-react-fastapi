@@ -22,6 +22,9 @@ from concurrent.futures import ProcessPoolExecutor  # noqa: E402
 from datetime import date  # noqa: E402
 from pathlib import Path  # noqa: E402
 
+import numpy as np  # noqa: E402
+import pandas as pd  # noqa: E402
+
 import backtest  # noqa: E402
 from backtest import ARIMA, METHOD_LABELS, Summary, backtest_series, fold_origins, summarize  # noqa: E402
 from forecasting import MIN_SALES_FOR_FORECAST, daily_demand  # noqa: E402
@@ -75,7 +78,8 @@ def _signed_pct(value: float) -> str:
     return "n/a" if math.isnan(value) else f"{value * 100:+.1f}%"
 
 
-def render_report(summary: Summary, source: str, horizon: int, folds_per_product: int) -> str:
+def render_report(summary: Summary, source: str, horizon: int, folds_per_product: int,
+                  oracle_wape: float | None = None) -> str:
     arima = next(s for s in summary.scores if s.method == ARIMA)
     lines = [
         "# Forecast backtest",
@@ -113,6 +117,15 @@ def render_report(summary: Summary, source: str, horizon: int, folds_per_product
         f"**{_pct(summary.arima_interval_coverage)}** of forecast days (95% would be perfectly calibrated). "
         f"ARIMA's overall WAPE: **{_pct(arima.wape)}**.",
         "",
+    ]
+    if oracle_wape is not None:
+        lines += [
+            f"**Best possible WAPE: {_pct(oracle_wape)}.** That is the score of a forecaster that knows the exact "
+            "pattern the demo data was drawn from. Its error is the day-to-day noise no method can predict, "
+            "so no method can score below it.",
+            "",
+        ]
+    lines += [
         "## Per product",
         "",
         "| Product | Folds | Avg daily Demand | ARIMA orders | ARIMA WAPE | Best baseline | Its WAPE |",
@@ -128,6 +141,16 @@ def render_report(summary: Summary, source: str, horizon: int, folds_per_product
     return "\n".join(lines) + "\n"
 
 
+def oracle_wape(folds: list[backtest.Fold], expected: dict) -> float:
+    """Pooled WAPE of the demo seed's noise-free Demand pattern over the same days the folds score."""
+    error = total = 0.0
+    for fold in folds:
+        days = pd.Timestamp(fold.origin) + pd.to_timedelta(backtest.target_offsets(len(fold.actual)), unit="D")
+        error += float(np.abs(expected[fold.product_code].reindex(days).to_numpy() - fold.actual).sum())
+        total += float(fold.actual.sum())
+    return error / total if total else float("nan")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--db", help="SQLite database to backtest (default: a fresh copy of the demo seed)")
@@ -141,8 +164,9 @@ def main() -> None:
         db_path, source = args.db, f"`{args.db}`"
     else:
         db_path = seed_demo_database()
-        source = ("the demo seed (`scripts/generate_mock_data.py`): 15 synthetic products, 36 months of "
-                  "daily Sales with trend, yearly seasonality, a weekend bump and noise")
+        source = ("the demo seed (`scripts/generate_mock_data.py`): 15 synthetic minimart products, 3 years of "
+                  "daily Sales following the Thai calendar (weekends, hot and rainy seasons, school holidays, paydays, "
+                  "Songkran and New Year), with Poisson noise")
 
     products = load_products(db_path)
     print(f"Backtesting {len(products)} products with {args.jobs} worker(s)...")
@@ -154,7 +178,12 @@ def main() -> None:
     print(f"{len(folds)} folds in {time.time() - started:.0f}s")
 
     summary = summarize(folds)
-    report = render_report(summary, source, args.horizon, args.folds)
+    oracle = None
+    if not args.db:
+        from scripts.generate_mock_data import expected_demand_by_code
+        last_day = date.fromisoformat(products[0]["sales"][-1]["sale_date"])
+        oracle = oracle_wape(folds, expected_demand_by_code(last_day))
+    report = render_report(summary, source, args.horizon, args.folds, oracle)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report, encoding="utf-8")
     print(report)

@@ -15,7 +15,7 @@ export const TRANSACTION_TYPE_LABELS = {
   out: 'จ่ายออก',
 };
 
-export const PRODUCT_CATEGORIES = ['Whiskey', 'Vodka', 'Rum', 'Beer', 'Wine', 'Gin', 'Liqueur'];
+export const PRODUCT_CATEGORIES = ['เครื่องดื่ม', 'ขนมขบเคี้ยว', 'อาหารแห้ง', 'ของใช้ส่วนตัว', 'ของใช้ในบ้าน', 'ของใช้ตามฤดูกาล'];
 
 /**
  * Stock Status as the API reports it, in precedence order (see GLOSSARY.md).

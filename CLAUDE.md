@@ -43,8 +43,8 @@ FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_
 - `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()` → `InventoryPolicy` (pure, no DB)
 - `policies.py` — the per-product policy cache (`get_inventory_policy`, `mark_policy_stale`, `warm_up`), `stock_status()` and `products_with_status()`. Routes read reorder figures only through here
 - `routes/` — one `APIRouter` per area (`products`, `transactions`, `sales`, `forecast`, `dashboard`, `analytics`)
-- `scripts/demo_policies.py` — the Docker build precomputes the demo seed's policies (+ their 365-day Forecasts) into `demo_policies.json`; a freshly seeded container loads those whose input fingerprint matches, so a cold start runs no ARIMA
-- `scripts/` — `generate_mock_data` (seeded; sales end yesterday Bangkok time, transactions stored in UTC), `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
+- `scripts/demo_policies.py` — the Docker build seeds the demo data for each of the next 30 days and precomputes every policy (+ its 365-day Forecast) per day into `demo_policies.json`, keyed by input fingerprint. A freshly seeded container loads the matching variant (no ARIMA); with no match it refits only the saved ARIMA order (`preferred_orders`), never a grid search first (ADR 0003)
+- `scripts/` — `generate_mock_data` (a Thai minimart: 15 products, 3 years of Poisson daily sales following the real calendar — weekends, hot/rainy season, school holidays, paydays, Songkran/New Year; the last 30 days simulated as daily Stock-outs plus deliveries so transactions, sales and stock agree; rice is deliberately left Out of Stock; seeded, so the same end date gives the same data; sales end yesterday Bangkok time, transactions stored in UTC), `backtest`, `mock_low_stock`, `export_products`; run from `backend/` with `python -m scripts.<name>`
 - `Dockerfile` — demo image: DB in `/tmp`, `SEED_DEMO_DATA=1`, listens on `$PORT`. `render.yaml` (repo root) deploys it; `frontend/vercel.json` handles SPA rewrites
 - `tests/` — pytest; the `client` fixture gives each test a fresh temp database with the warm-up off
 

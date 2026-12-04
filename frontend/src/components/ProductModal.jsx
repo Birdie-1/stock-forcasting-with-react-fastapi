@@ -9,8 +9,8 @@ import { Modal, ModalActions } from './ui/Modal';
 const NEW_PRODUCT = {
   code: '',
   name: '',
-  category: 'Whiskey',
-  unit: 'ขวด',
+  category: 'เครื่องดื่ม',
+  unit: 'ชิ้น',
   unit_cost: 0,
   ordering_cost: 500,
   holding_cost_percentage: 0.2,

@@ -8,7 +8,7 @@ class ProductCreate(BaseModel):
     code: str
     name: str
     category: Optional[str] = None
-    unit: str = "ขวด"
+    unit: str = "ชิ้น"
     unit_cost: float
     ordering_cost: float = 500.0
     holding_cost_percentage: float = 0.2
