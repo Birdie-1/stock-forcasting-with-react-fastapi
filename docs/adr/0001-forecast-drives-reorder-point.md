@@ -4,5 +4,6 @@ Originally the ARIMA Forecast was display-only and all reorder numbers came from
 
 ## Consequences
 
+- Safety Stock's σ√L rule was replaced by the model's error over the whole lead time (ADR 0004).
 - When no Forecast is possible (fewer than 10 Sales, or every ARIMA fit fails), the Product falls back to the History basis (historical mean and standard deviation of daily Sales), and the API reports which **Policy Basis** was used so the UI can show it.
 - With fewer than 2 Sales there is no Reorder Point at all; Stock Status can then only be Healthy or Out of Stock.

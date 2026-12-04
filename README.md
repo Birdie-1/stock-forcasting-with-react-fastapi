@@ -17,7 +17,7 @@ A shop owner who reorders by gut feeling ends up with two kinds of losses: empty
 | Question | Answer used here |
 |---|---|
 | How much to order each time? | **EOQ** (Economic Order Quantity), which balances ordering cost against holding cost |
-| How much buffer to keep for bad weeks? | **Safety Stock** at a 95% service level (Z-score × the forecast's daily error × √lead time) |
+| How much buffer to keep for bad weeks? | **Safety Stock** at a 95% service level (Z-score × the spread of the forecast's error over the whole lead time) |
 | When to place the order? | **Reorder Point** = forecast demand over the lead time + Safety Stock |
 | What will demand look like next month? | **ARIMA** fitted per product, with `(p,d,q)` chosen by AIC grid search and an ADF test for stationarity |
 
@@ -56,7 +56,7 @@ What this shows:
 
 - **ARIMA is the best of the five, but only just.** Even a forecaster that knew the exact pattern the data was generated from would score 23.2% WAPE (the report computes this too), because most of the error is day-to-day randomness in small quantities. ARIMA gets within 2 points of that. The baselines can't do much worse either, except the ones that copy a single noisy day.
 - **It matters most where the Reorder Point is built.** Over the lead time ARIMA's error is 15.0%, against 16.4% for the historical mean and 18.1% for the moving average.
-- **The 95% interval is honest.** Actual demand fell inside ARIMA's 95% interval on 94.7% of days. Safety Stock is sized from the same forecast error, so it is neither padded nor thin.
+- **The 95% interval is honest.** Actual demand fell inside ARIMA's 95% interval on 94.7% of days. Safety Stock is sized from the forecast's error over the whole lead time, which grows faster than √lead time because a day's error carries over to the next ones. The backtest checks the result: the Reorder Point covered the actual lead-time demand in 95.0% of folds, on target (it was 93.3% with the simpler σ√L rule; see [ADR 0004](docs/adr/0004-safety-stock-from-lead-time-error.md)).
 - **What it misses.** This ARIMA has no weekly or monthly seasonal terms, so it forecasts weekends and paydays as average days. A seasonal model (SARIMA, or calendar regressors) is the obvious next step.
 - **Caveat:** this is synthetic data. Real sales have promotions, price changes and competitors, and the margins will look different.
 

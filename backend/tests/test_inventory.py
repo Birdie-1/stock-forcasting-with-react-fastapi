@@ -5,9 +5,10 @@ import numpy as np
 import pytest
 
 import inventory
-from forecasting import daily_demand
+from forecasting import FittedModel, daily_demand, fit_arima
 from inventory import (
-    calculate_eoq, calculate_rop, calculate_safety_stock, compute_inventory_policy, planning_horizon, whole_units,
+    calculate_eoq, calculate_rop, calculate_safety_stock, compute_inventory_policy, independent_days_std,
+    planning_horizon, whole_units,
 )
 
 THROUGH = date(2024, 3, 31)
@@ -33,7 +34,36 @@ def test_eoq_is_zero_without_demand_or_holding_cost(annual_demand, holding_cost)
 
 def test_safety_stock_uses_95_percent_z_score_by_default():
     # 1.6449 * 2.0 * sqrt(9) = 9.87
-    assert calculate_safety_stock(2.0, 9) == pytest.approx(9.87, abs=0.01)
+    assert calculate_safety_stock(independent_days_std(2.0, 9)) == pytest.approx(9.87, abs=0.01)
+
+
+# --- Lead-time spread of a fitted model ---------------------------------------------
+
+def fitted(order, values):
+    return FittedModel(order, fit_arima(values, order))
+
+
+def simulated_lead_time_std(model, lead_time):
+    """Spread of total Demand over Forecast days 2 .. L+1, by simulating the model forward."""
+    paths = np.asarray(model.result.simulate(nsimulations=lead_time + 1, repetitions=20_000, anchor="end"))
+    return paths.reshape(lead_time + 1, -1)[1:].sum(axis=0).std()
+
+
+def test_lead_time_std_is_sqrt_lead_time_for_white_noise():
+    model = fitted((0, 0, 0), 10 + np.random.default_rng(0).normal(size=300))
+    assert model.lead_time_std(7) == pytest.approx(model.residual_std * np.sqrt(7))
+    assert model.lead_time_std(0) == 0
+
+
+@pytest.mark.parametrize("order", [(1, 0, 1), (1, 1, 1)])
+def test_lead_time_std_matches_simulation_and_exceeds_sqrt_rule(order):
+    """Correlated daily errors (AR terms, differencing) make the lead-time total spread wider than sigma * sqrt(L)."""
+    rng = np.random.default_rng(1)
+    shocks = rng.normal(size=600)
+    values = 50 + (shocks.cumsum() if order[1] else np.convolve(shocks, [1, 0.6, 0.3], "same"))
+    model = fitted(order, values)
+    assert model.lead_time_std(7) == pytest.approx(simulated_lead_time_std(model, 7), rel=0.03)
+    assert model.lead_time_std(7) > 1.4 * model.residual_std * np.sqrt(7)
 
 
 def test_reorder_point_is_lead_time_demand_plus_safety_stock():
@@ -99,7 +129,11 @@ def test_forecast_basis_from_ten_sales():
     assert policy.arima_order is not None
     assert policy.planning_horizon_days == 30
     assert all(isinstance(q, int) for q in (policy.reorder_point, policy.safety_stock, policy.eoq))
-    assert policy.reorder_point == whole_units(policy.lead_time_demand + calculate_safety_stock(policy.demand_std, 7))
+    # Safety Stock covers the fitted model's error in the lead-time total (ADR 0004).
+    model = fitted(policy.arima_order, daily_demand(sales_ending(pattern * 6), THROUGH))
+    safety_stock = calculate_safety_stock(model.lead_time_std(7))
+    assert policy.safety_stock == whole_units(safety_stock)
+    assert policy.reorder_point == whole_units(policy.lead_time_demand + safety_stock)
     assert policy.annual_demand == pytest.approx(policy.avg_daily_demand * 365)
     assert 5 < policy.avg_daily_demand < 15
 

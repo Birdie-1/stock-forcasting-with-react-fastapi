@@ -56,7 +56,7 @@ FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_
 
 **Inventory Policy pipeline (ADR 0001):**
 1. `daily_demand()` — Demand per Shop Day from the first Sale through yesterday (today is still in progress); missing days are 0
-2. ≥10 Sales: `fit_best_arima()` grid-searches `(p,d,q)` up to `(3,2,3)` by AIC (ADF test picks the `d` range, ~4 s). Policy Basis `forecast`: lead-time demand = sum of the Forecast over the lead time, Safety Stock from the residual std, EOQ from the mean Forecast over the Planning Horizon `max(lead_time, 30)`
+2. ≥10 Sales: `fit_best_arima()` grid-searches `(p,d,q)` up to `(3,2,3)` by AIC (ADF test picks the `d` range, ~4 s). Policy Basis `forecast`: lead-time demand = sum of the Forecast over the lead time, Safety Stock = z × `FittedModel.lead_time_std()` (the model's error in the lead-time total, which exceeds σ√L when daily errors are correlated; ADR 0004), EOQ from the mean Forecast over the Planning Horizon `max(lead_time, 30)`
 3. 2–9 Sales, or every fit fails: basis `history` (mean / std of daily Demand). Fewer than 2: no policy (`reorder_point` null)
 4. ROP / SS / EOQ are whole units, rounded up (`whole_units()`)
 

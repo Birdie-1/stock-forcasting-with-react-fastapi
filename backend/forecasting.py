@@ -7,6 +7,7 @@ from datetime import date, timedelta
 import numpy as np
 import pandas as pd
 from statsmodels.tsa.arima.model import ARIMA
+from statsmodels.tsa.arima_process import arma2ma
 from statsmodels.tsa.stattools import adfuller
 
 MIN_SALES_FOR_FORECAST = 10
@@ -50,6 +51,30 @@ class FittedModel:
         """
         residuals = np.asarray(self.result.resid)[self.order[1]:]
         return float(np.std(residuals, ddof=1)) if len(residuals) > 1 else 0.0
+
+    def lead_time_std(self, lead_time_days: int) -> float:
+        """Standard deviation of the error in total Demand over the lead time.
+
+        The lead time is Forecast days 2 .. L+1 (today, day 1, is skipped). A day's
+        Forecast error carries the shocks of the days before it, so with AR terms or
+        differencing the daily errors are correlated and the total spreads wider than
+        `residual_std * sqrt(L)`. Writing each day's error as a sum of the daily shocks
+        (the model's MA(∞) weights psi), the shock on day k enters the total with weight
+        c_k = sum of psi[h - k] over the lead-time days h >= k, so the variance is
+        residual_std² * sum(c_k²). With no AR, MA or differencing this is exactly
+        residual_std * sqrt(L).
+        """
+        if lead_time_days <= 0:
+            return 0.0
+        steps = lead_time_days + 1  # today plus the lead time
+        ar = np.asarray(self.result.polynomial_ar, dtype=float)
+        for _ in range(self.order[1]):
+            ar = np.convolve(ar, [1.0, -1.0])  # (1 - B)^d: the differencing is part of the AR side
+        psi = arma2ma(ar, np.asarray(self.result.polynomial_ma, dtype=float), lags=steps)
+        cumulative = np.cumsum(psi)
+        # Shock k (1-based) reaches lead-time days max(k, 2) .. steps: psi[max(k,2)-k .. steps-k].
+        weights = [cumulative[steps - k] - (cumulative[0] if k == 1 else 0.0) for k in range(1, steps + 1)]
+        return float(self.residual_std * np.sqrt(np.sum(np.square(weights))))
 
     def forecast(self, days: int) -> tuple[list[float], list[list[float]]]:
         """Forecast `days` Shop Days starting tomorrow, with 95% confidence intervals.
