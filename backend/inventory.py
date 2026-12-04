@@ -1,8 +1,8 @@
 """Inventory math: EOQ, Safety Stock, Reorder Point, and the Inventory Policy built from them.
 
 The Forecast drives the policy (ADR 0001): lead-time Demand is the sum of the
-Forecast over the lead time, Safety Stock uses the model's daily forecast error,
-and EOQ's annual Demand is the mean daily Forecast over the Planning Horizon.
+Forecast over the lead time, Safety Stock covers the model's error in that sum
+(ADR 0004), and EOQ's annual Demand is the mean daily Forecast over the Planning Horizon.
 Without a Forecast the policy falls back to plain averages of past Sales.
 """
 import math
@@ -31,10 +31,14 @@ def calculate_eoq(annual_demand, ordering_cost, holding_cost) -> float:
     return float(np.sqrt((2 * annual_demand * ordering_cost) / holding_cost))
 
 
-def calculate_safety_stock(daily_std, lead_time_days, service_level=DEFAULT_SERVICE_LEVEL) -> float:
-    """Safety Stock: z * sigma * sqrt(lead time)."""
-    z_score = stats.norm.ppf(service_level)
-    return float(z_score * daily_std * np.sqrt(lead_time_days))
+def calculate_safety_stock(lead_time_std, service_level=DEFAULT_SERVICE_LEVEL) -> float:
+    """Safety Stock: z * the standard deviation of total Demand over the lead time."""
+    return float(stats.norm.ppf(service_level) * lead_time_std)
+
+
+def independent_days_std(daily_std, lead_time_days) -> float:
+    """Spread of total Demand over the lead time when each day varies independently: sigma * sqrt(L)."""
+    return float(daily_std * np.sqrt(max(lead_time_days, 0)))
 
 
 def calculate_rop(lead_time_demand, safety_stock) -> float:
@@ -101,9 +105,9 @@ def compute_inventory_policy(product: dict, sales: list[dict], through: date,
     }
     holding_cost = product["unit_cost"] * product["holding_cost_percentage"]
 
-    def build(basis, daily_mean, daily_std, lead_time_demand, order=None, forecast=None):
+    def build(basis, daily_mean, daily_std, lead_time_demand, lead_time_std, order=None, forecast=None):
         annual_demand = daily_mean * DAYS_PER_YEAR
-        safety_stock = calculate_safety_stock(daily_std, lead_time)
+        safety_stock = calculate_safety_stock(lead_time_std)
         return InventoryPolicy(
             basis=basis,
             avg_daily_demand=daily_mean,
@@ -124,12 +128,14 @@ def compute_inventory_policy(product: dict, sales: list[dict], through: date,
             values, intervals = model.forecast(max(horizon, FORECAST_CACHE_DAYS))
             planned = values[:horizon]
             return build(BASIS_FORECAST, float(np.mean(planned)), model.residual_std,
-                         float(np.sum(planned[:lead_time])), model.order, (values, intervals))
+                         float(np.sum(planned[:lead_time])), model.lead_time_std(lead_time),
+                         model.order, (values, intervals))
 
     if len(sales_used) >= MIN_SALES_FOR_POLICY:
         daily_mean = float(series.mean())
         daily_std = float(series.std()) if len(series) > 1 else 0.0
-        return build(BASIS_HISTORY, daily_mean, daily_std, daily_mean * lead_time)
+        return build(BASIS_HISTORY, daily_mean, daily_std, daily_mean * lead_time,
+                     independent_days_std(daily_std, lead_time))
 
     daily_mean = float(series.mean()) if len(series) else 0.0
     return InventoryPolicy(

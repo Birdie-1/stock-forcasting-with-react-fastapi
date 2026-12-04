@@ -8,6 +8,10 @@ keep one lucky or unlucky month from deciding the result.
 The app's series ends yesterday and its Forecast starts tomorrow, skipping
 today (see `FittedModel.forecast`). Folds mirror that: with history through
 day T, every method forecasts days T+2 .. T+1+horizon.
+
+Besides forecast error it scores the decision the app makes from the Forecast:
+how often the ARIMA Reorder Point covered the Demand that actually came during
+the lead time (its achieved service level; the target is 95%).
 """
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -17,6 +21,7 @@ import numpy as np
 import pandas as pd
 
 from forecasting import fit_best_arima
+from inventory import calculate_rop, calculate_safety_stock, whole_units
 
 HORIZON_DAYS = 30
 FOLDS = 4
@@ -70,15 +75,25 @@ class ArimaForecast:
     values: np.ndarray
     intervals: np.ndarray | None  # (horizon, 2) 95% bounds
     order: tuple[int, int, int] | None
+    lead_time_std: float | None = None  # spread of total Demand over the lead time; None: no Reorder Point
 
 
-def arima_forecast(history: pd.Series, horizon: int) -> ArimaForecast | None:
+def arima_forecast(history: pd.Series, horizon: int, lead_time_days: int) -> ArimaForecast | None:
     """The app's Forecast: AIC grid search, then forecast from tomorrow. None when no fit is usable."""
     model = fit_best_arima(history)
     if model is None:
         return None
     values, intervals = model.forecast(horizon)
-    return ArimaForecast(np.asarray(values), np.asarray(intervals), model.order)
+    return ArimaForecast(np.asarray(values), np.asarray(intervals), model.order,
+                         model.lead_time_std(lead_time_days))
+
+
+def reorder_point(forecast: ArimaForecast, lead_time_days: int) -> int | None:
+    """The Reorder Point the app would set from this Forecast (same formula as the Forecast basis)."""
+    if forecast.lead_time_std is None:
+        return None
+    lead_time_demand = float(np.sum(forecast.values[:lead_time_days]))
+    return whole_units(calculate_rop(lead_time_demand, calculate_safety_stock(forecast.lead_time_std)))
 
 
 def fold_origins(last_day: date, folds: int = FOLDS, horizon: int = HORIZON_DAYS,
@@ -97,11 +112,23 @@ class Fold:
     forecasts: dict[str, np.ndarray]
     arima_intervals: np.ndarray | None = None
     arima_order: tuple[int, int, int] | None = None
+    arima_reorder_point: int | None = None
+
+    def reorder_point_covered(self) -> bool | None:
+        """Whether the actual Demand over the lead time stayed at or below the Reorder Point.
+
+        None when it can't be judged: no Reorder Point, no lead time, or a lead time
+        longer than the fold.
+        """
+        if self.arima_reorder_point is None or not 0 < self.lead_time_days <= len(self.actual):
+            return None
+        return bool(np.sum(self.actual[:self.lead_time_days]) <= self.arima_reorder_point)
 
 
 def backtest_series(product_code: str, series: pd.Series, lead_time_days: int,
                     origins: list[date], horizon: int = HORIZON_DAYS,
-                    forecaster: Callable[[pd.Series, int], ArimaForecast | None] = arima_forecast) -> list[Fold]:
+                    forecaster: Callable[[pd.Series, int, int], ArimaForecast | None] = arima_forecast,
+                    ) -> list[Fold]:
     """One Fold per origin that has enough history before it and Demand after it.
 
     `series` is daily Demand indexed by day (as `forecasting.daily_demand` returns).
@@ -114,7 +141,7 @@ def backtest_series(product_code: str, series: pd.Series, lead_time_days: int,
         targets = pd.Timestamp(origin) + pd.to_timedelta(target_offsets(horizon), unit="D")
         if len(history) < MOVING_AVERAGE_DAYS or targets[-1] > series.index[-1]:
             continue
-        arima = forecaster(history, horizon)
+        arima = forecaster(history, horizon, lead_time_days)
         if arima is None:
             continue
         forecasts = baseline_forecasts(history.to_numpy(), horizon)
@@ -127,6 +154,7 @@ def backtest_series(product_code: str, series: pd.Series, lead_time_days: int,
             forecasts=forecasts,
             arima_intervals=arima.intervals,
             arima_order=arima.order,
+            arima_reorder_point=reorder_point(arima, lead_time_days),
         ))
     return folds
 
@@ -182,6 +210,8 @@ class Summary:
     products: int
     scores: list[MethodScore]                 # best (lowest WAPE) first
     arima_interval_coverage: float
+    reorder_point_folds: int = 0              # folds where the Reorder Point could be judged
+    reorder_point_service_level: float = float("nan")  # share of them where it covered lead-time Demand
     per_product: list[dict] = field(default_factory=list)
 
 
@@ -205,13 +235,23 @@ def summarize(folds: list[Fold]) -> Summary:
     coverage = (float(np.mean([interval_coverage(f.arima_intervals, f.actual) for f in covered]))
                 if covered else float("nan"))
 
+    judged, service_level = reorder_point_service_level(folds)
+
     return Summary(
         folds=len(folds),
         products=len({f.product_code for f in folds}),
         scores=scores,
         arima_interval_coverage=coverage,
+        reorder_point_folds=judged,
+        reorder_point_service_level=service_level,
         per_product=_per_product(folds),
     )
+
+
+def reorder_point_service_level(folds: list[Fold]) -> tuple[int, float]:
+    """(folds judged, share of them where the Reorder Point covered the lead-time Demand)."""
+    covered = [c for c in (f.reorder_point_covered() for f in folds) if c is not None]
+    return len(covered), (float(np.mean(covered)) if covered else float("nan"))
 
 
 def _per_product(folds: list[Fold]) -> list[dict]:
@@ -223,6 +263,7 @@ def _per_product(folds: list[Fold]) -> list[dict]:
             method: wape(np.concatenate([f.forecasts[method] for f in mine]), actual) for method in METHODS
         }
         best_baseline = min((m for m in METHODS if m != ARIMA), key=scores.get)
+        covered = [c for c in (f.reorder_point_covered() for f in mine) if c is not None]
         rows.append({
             "product_code": code,
             "folds": len(mine),
@@ -231,5 +272,6 @@ def _per_product(folds: list[Fold]) -> list[dict]:
             "arima_wape": scores[ARIMA],
             "best_baseline": best_baseline,
             "best_baseline_wape": scores[best_baseline],
+            "reorder_point_covered": (sum(covered), len(covered)),
         })
     return rows

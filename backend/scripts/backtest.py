@@ -28,6 +28,7 @@ import pandas as pd  # noqa: E402
 import backtest  # noqa: E402
 from backtest import ARIMA, METHOD_LABELS, Summary, backtest_series, fold_origins, summarize  # noqa: E402
 from forecasting import MIN_SALES_FOR_FORECAST, daily_demand  # noqa: E402
+from inventory import DEFAULT_SERVICE_LEVEL  # noqa: E402
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[2] / "docs" / "backtest.md"
 
@@ -96,6 +97,9 @@ def render_report(summary: Summary, source: str, horizon: int, folds_per_product
         "- **Bias:** total (forecast − actual) ÷ total actual. Positive means over-forecasting.",
         "- **Lead-time error:** error of total Demand over each product's lead time, the number the "
         "Reorder Point is built on (mean over folds).",
+        "- **Reorder Point service level:** share of folds where the actual Demand over the lead time stayed at or "
+        "below the Reorder Point the app would have set from that fold's Forecast. The app aims for "
+        f"{DEFAULT_SERVICE_LEVEL:.0%}.",
         f"- **Run on:** {platform.machine()}. ARIMA fits differ slightly between CPU architectures "
         "(x86 vs arm64), so a run elsewhere can move the numbers a little.",
         "",
@@ -117,6 +121,10 @@ def render_report(summary: Summary, source: str, horizon: int, folds_per_product
         f"**{_pct(summary.arima_interval_coverage)}** of forecast days (95% would be perfectly calibrated). "
         f"ARIMA's overall WAPE: **{_pct(arima.wape)}**.",
         "",
+        f"The Reorder Point covered the actual lead-time Demand in **{_pct(summary.reorder_point_service_level)}** "
+        f"of {summary.reorder_point_folds} folds (target {DEFAULT_SERVICE_LEVEL:.0%}). With this few folds, "
+        f"one fold more or less moves it by {_pct(1 / max(summary.reorder_point_folds, 1))}.",
+        "",
     ]
     if oracle_wape is not None:
         lines += [
@@ -128,15 +136,17 @@ def render_report(summary: Summary, source: str, horizon: int, folds_per_product
     lines += [
         "## Per product",
         "",
-        "| Product | Folds | Avg daily Demand | ARIMA orders | ARIMA WAPE | Best baseline | Its WAPE |",
-        "|---|---:|---:|---|---:|---|---:|",
+        "| Product | Folds | Avg daily Demand | ARIMA orders | ARIMA WAPE | Best baseline | Its WAPE "
+        "| Reorder Point covered |",
+        "|---|---:|---:|---|---:|---|---:|---:|",
     ]
     for row in summary.per_product:
         orders = ", ".join(f"({p},{d},{q})" for p, d, q in row["arima_orders"])
+        covered, judged = row["reorder_point_covered"]
         lines.append(
             f"| {row['product_code']} | {row['folds']} | {row['avg_daily_demand']:.1f} | {orders} "
             f"| {_pct(row['arima_wape'])} | {METHOD_LABELS[row['best_baseline']]} "
-            f"| {_pct(row['best_baseline_wape'])} |"
+            f"| {_pct(row['best_baseline_wape'])} | {covered} / {judged} |"
         )
     return "\n".join(lines) + "\n"
 

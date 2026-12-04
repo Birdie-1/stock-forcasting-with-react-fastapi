@@ -6,8 +6,8 @@ import pytest
 
 from backtest import (
     ARIMA, HISTORY_MEAN, MOVING_AVERAGE, NAIVE, SEASONAL_NAIVE,
-    ArimaForecast, backtest_series, baseline_forecasts, bias, fold_origins, interval_coverage,
-    lead_time_error, summarize, target_offsets, wape,
+    ArimaForecast, Fold, backtest_series, baseline_forecasts, bias, fold_origins, interval_coverage,
+    lead_time_error, reorder_point, summarize, target_offsets, wape,
 )
 from scripts.backtest import render_report
 
@@ -63,9 +63,10 @@ def test_interval_coverage():
     assert interval_coverage(intervals, np.array([5, 10, 7, 0])) == pytest.approx(0.75)
 
 
-def fake_arima(value):
-    def forecaster(history, horizon):
-        return ArimaForecast(np.full(horizon, value), np.tile([value - 5, value + 5], (horizon, 1)), (1, 0, 1))
+def fake_arima(value, lead_time_std=None):
+    def forecaster(history, horizon, lead_time_days):
+        return ArimaForecast(np.full(horizon, value), np.tile([value - 5, value + 5], (horizon, 1)), (1, 0, 1),
+                             lead_time_std)
     return forecaster
 
 
@@ -74,9 +75,9 @@ def test_backtest_series_builds_folds_from_history_before_each_origin():
     origins = fold_origins(series.index[-1].date(), folds=2, horizon=10, step=10)
     seen = []
 
-    def forecaster(history, horizon):
+    def forecaster(history, horizon, lead_time_days):
         seen.append(history.index[-1].date())
-        return fake_arima(10)(history, horizon)
+        return fake_arima(10)(history, horizon, lead_time_days)
 
     folds = backtest_series("P1", series, 7, origins, horizon=10, forecaster=forecaster)
 
@@ -95,7 +96,7 @@ def test_backtest_series_skips_folds_without_enough_data_or_a_usable_fit():
     assert len(folds) == 1
 
     assert backtest_series("P1", series, 7, fold_origins(last, folds=1, horizon=10),
-                           horizon=10, forecaster=lambda history, horizon: None) == []
+                           horizon=10, forecaster=lambda history, horizon, lead_time_days: None) == []
 
 
 def test_summary_ranks_methods_and_reports_coverage():
@@ -116,3 +117,38 @@ def test_summary_ranks_methods_and_reports_coverage():
     report = render_report(summary, "test data", horizon=14, folds_per_product=3)
     assert "| Seasonal naive (same weekday last week) | 0.0% |" in report
     assert ARIMA not in {row["best_baseline"] for row in summary.per_product}
+
+
+def test_reorder_point_uses_the_apps_formula():
+    forecast = ArimaForecast(np.full(10, 10.0), None, (1, 0, 1), lead_time_std=6.0)
+    # lead-time Demand 70 + Safety Stock 1.645 * 6 = 79.87, rounded up
+    assert reorder_point(forecast, 7) == 80
+    assert reorder_point(ArimaForecast(np.full(10, 10.0), None, (1, 0, 1)), 7) is None
+
+
+def fold(actual, lead_time_days, rop):
+    return Fold("P1", date(2024, 1, 1), lead_time_days, np.asarray(actual, dtype=float), {},
+                arima_reorder_point=rop)
+
+
+def test_reorder_point_coverage_compares_lead_time_demand_only():
+    assert fold([10, 10, 10, 100], 3, rop=30).reorder_point_covered() is True
+    assert fold([10, 10, 11, 0], 3, rop=30).reorder_point_covered() is False
+    assert fold([10] * 4, 3, rop=None).reorder_point_covered() is None
+    assert fold([10] * 4, 0, rop=30).reorder_point_covered() is None
+    assert fold([10] * 4, 5, rop=30).reorder_point_covered() is None  # lead time longer than the fold
+
+
+def test_summary_reports_reorder_point_service_level():
+    # Demand of 10 a day over a 7-day lead time = 70. A flat Forecast of 10 with lead-time std 6 sets
+    # ROP 80 (covers it); one of 8 with std 0 sets ROP 56 (doesn't).
+    series = daily([10] * 120)
+    origins = fold_origins(series.index[-1].date(), folds=2, horizon=10, step=10)
+    folds = (backtest_series("P1", series, 7, origins[:1], horizon=10, forecaster=fake_arima(10, 6.0))
+             + backtest_series("P2", series, 7, origins[1:], horizon=10, forecaster=fake_arima(8, 0.0)))
+    summary = summarize(folds)
+
+    assert (summary.reorder_point_folds, summary.reorder_point_service_level) == (2, 0.5)
+    assert [row["reorder_point_covered"] for row in summary.per_product] == [(1, 1), (0, 1)]
+    report = render_report(summary, "test data", horizon=10, folds_per_product=1)
+    assert "covered the actual lead-time Demand in **50.0%** of 2 folds" in report
