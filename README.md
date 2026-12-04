@@ -27,6 +27,29 @@ Every product gets one **Stock Status**, shared by all screens: *Out of Stock* (
 
 ![Forecasting page: EOQ, Safety Stock and Reorder Point cards from the ARIMA forecast, the forecast with its 95% confidence interval, the total cost curve and the sawtooth stock simulation](docs/screenshots/forecast.png)
 
+## Is ARIMA worth it? A backtest
+
+A forecast is only worth its complexity if it beats the simple rules a shop owner could use instead. [`scripts/backtest.py`](backend/scripts/backtest.py) checks that on the demo data. For each product it hides the last month, forecasts it from the history before it exactly as the app does, and repeats this at 4 rolling origins (15 products × 4 = 60 folds, 30 days each).
+
+| Method | WAPE | Lead-time error | Folds where it beat ARIMA |
+|---|---:|---:|---:|
+| **ARIMA (the app's Forecast)** | **16.6%** | **8.0%** | — |
+| 28-day moving average | 18.3% | 8.7% | 15 / 60 |
+| Seasonal naive (same weekday last week) | 19.9% | 8.5% | 8 / 60 |
+| Naive (last day repeated) | 23.5% | 18.7% | 8 / 60 |
+| Historical mean (the app's fallback) | 30.5% | 28.5% | 7 / 60 |
+
+*WAPE* is total absolute error ÷ total actual demand. *Lead-time error* is the error of total demand over each product's lead time, which is what the Reorder Point is built on. Full results per product: [`docs/backtest.md`](docs/backtest.md).
+
+What this shows:
+
+- **ARIMA wins, but not by much over a moving average.** It is best overall and beats the 28-day moving average in 45 of 60 folds. The demo data's built-in random noise alone is worth roughly 13% WAPE, so there is little room left for any method.
+- **The 95% interval is honest.** Actual demand fell inside ARIMA's 95% interval on 95.7% of days. Safety Stock is sized from the same forecast error, so it is neither padded nor thin.
+- **The fallback is the weak spot.** The plain historical mean over-forecasts by 28% because it ignores the sales trend. It only applies to products with fewer than 10 sales, but a recent-window average would be a better fallback.
+- **Caveat:** this is synthetic data with a known structure (trend, yearly cycle, weekend bump, noise). Real sales will have promotions, holidays and stock-outs, and the margins will look different.
+
+Reproduce it with `python -m scripts.backtest` from `backend/` (about a minute on 8 cores). It seeds a throwaway copy of the demo data and never touches `inventory.db`.
+
 ## Features
 
 - **Dashboard**: stock value, products that are out of stock or need reordering with a recommended order quantity, recent transactions, stock status
@@ -143,8 +166,9 @@ backend/
   inventory.py       EOQ / Safety Stock / ROP → Inventory Policy
   policies.py        policy cache, startup warm-up, Stock Status
   shopday.py         Shop Days (Asia/Bangkok)
+  backtest.py        rolling-origin backtest of ARIMA vs baselines
   routes/            one APIRouter per area
-  scripts/           generate_mock_data, mock_low_stock, export_products
+  scripts/           generate_mock_data, backtest, demo_policies, mock_low_stock, export_products
   tests/             pytest
   Dockerfile
 frontend/src/
@@ -154,6 +178,7 @@ frontend/src/
   lib/               pure, tested chart and formatting functions
   services/api.js    API client
 docs/adr/            architecture decision records
+docs/backtest.md     latest backtest report (generated)
 GLOSSARY.md          domain vocabulary (English ↔ Thai)
 ```
 

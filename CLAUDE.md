@@ -38,6 +38,7 @@ FastAPI app split by responsibility. Uses raw `sqlite3` (not an ORM); `conn.row_
 - `db.py` — schema, `connect()` (turns on `PRAGMA foreign_keys`), `connection()` context manager, and the `DbConnection` FastAPI dependency (one connection per request, always closed). DB path defaults to `backend/inventory.db`; override with `INVENTORY_DB`
 - `models.py` — Pydantic request bodies
 - `shopday.py` — Shop Days in Asia/Bangkok (`shop_today()`, `last_complete_shop_day()`)
+- `backtest.py` — rolling-origin backtest: ARIMA vs naive / seasonal naive / 28-day moving average / historical mean, scored by WAPE, bias, lead-time error and 95% interval coverage. `python -m scripts.backtest` seeds a throwaway demo DB, runs it in parallel and writes `docs/backtest.md` (re-run after changing forecasting code)
 - `forecasting.py` — ARIMA (`daily_demand`, `fit_best_arima` → `FittedModel.forecast()`, `fit_arima`)
 - `inventory.py` — EOQ / Safety Stock / ROP math and `compute_inventory_policy()` → `InventoryPolicy` (pure, no DB)
 - `policies.py` — the per-product policy cache (`get_inventory_policy`, `mark_policy_stale`, `warm_up`), `stock_status()` and `products_with_status()`. Routes read reorder figures only through here
